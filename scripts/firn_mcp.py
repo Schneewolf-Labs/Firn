@@ -23,15 +23,24 @@ SIGHUP it asks Firn to quit, then stops it and Xvfb by PID if they linger.
     --display :N    run Firn on this existing X display rather than Xvfb
     --headless      always use a private Xvfb, even when DISPLAY is set
     --firn PATH     the firn binary (also FIRN_BIN; default: PATH, then build/)
+    --generate-server NAME|URL   an image model server to offer (repeatable;
+                    the first becomes the active one)
+    --generate-url NAME_OR_URL   which server is active
+    --no-user-servers   do not carry over the user's own servers
+
+The private configuration is empty apart from the image model servers: the
+generate_server and generate_url lines of the user's firn.cfg (read, never
+written) plus any given here. Nothing else of the user's is copied.
 
 Environment: FIRN_BIN, FIRN_MCP_HEADLESS=1, FIRN_WINDOW (default 1280x800),
-FIRN_MCP_TIMEOUT (seconds one call may take, default 600).
+FIRN_MCP_TIMEOUT (seconds one call may take, default 600),
+FIRN_MCP_GENERATE_SERVERS ("NAME|URL;NAME|URL"), FIRN_MCP_GENERATE_URL.
 
 Everything written to stdout is protocol; diagnostics go to stderr. The
 server talks to Firn's driver socket itself (drive.open_socket), so it needs
 neither firn-cli nor anything beyond python3.
 """
-import argparse, base64, json, os, queue, shutil, signal, subprocess, sys, tempfile, threading, time
+import argparse, base64, json, os, queue, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import drive  # noqa: E402
@@ -79,7 +88,8 @@ TOOLS = [
             "origin top left. Most edits need an open image (file.new or file.open). For several edits that "
             "should succeed or fail together and undo as one step, use app.batch with "
             "{\"name\": ..., \"actions\": [{\"action\": ..., \"params\": {...}}, ...]} (only batch_safe "
-            "actions). Save with file.save_as {\"path\": ...}; .ora keeps everything, .png flattens. "
+            "actions). generate.* and image.upscale return only when the model's answer is in the "
+            "document, which can take minutes; the reply itself means it finished. Save with file.save_as {\"path\": ...}; .ora keeps everything, .png flattens. "
             "A refused action comes back as an error with Firn's message."),
         "inputSchema": {
             "type": "object",
@@ -118,6 +128,124 @@ INSTRUCTIONS = (
     "window. "
     "The editor runs privately for this session and closes when the session ends, so save work with "
     "file.save_as before finishing.")
+
+GENERATE_NOTE = (
+    " generate.image, generate.edit, generate.fill and image.upscale send the picture to an image model "
+    "server and can take minutes; the call returns only once the result is in the document, so its "
+    "{\"ok\": true} reply is the signal it finished (`state` then shows it as image.last and in the layer "
+    "list) and there is nothing to poll. A refusal ending \"is still running\" means something started "
+    "from the window is still working: wait and try again.")
+
+
+def instructions(servers, active):
+    """What the agent is told at initialize: the basics, and the image model
+    servers by name only (an address can carry a key)."""
+    text = INSTRUCTIONS
+    if servers:
+        names = ", ".join(f"{name} (active)" if url == active else name for name, url in servers)
+        text += (f" Image model servers configured: {names}. generate.server {{\"name\": ...}} switches "
+                 "between them; with no name it lists them." + GENERATE_NOTE)
+    else:
+        text += (" No image model server is configured, so the generate.* actions will be refused; "
+                 "the person running this server can add one (see docs/API.md, \"MCP server\").")
+    return text
+
+
+# -- image model servers -------------------------------------------------------
+#
+# The private configuration starts empty, which would leave the generate.*
+# actions with nowhere to go and no way for an agent to add a server
+# (generate.server only switches among configured ones). So the two settings
+# that name the servers are carried over from the user's own Firn
+# configuration -- read, never written -- and nothing else from it: no recent
+# files, folders or layout. Format and folder follow app/src/Config.cpp.
+
+def user_config_file(environ=None):
+    """Where Firn keeps the user's firn.cfg, as Config::directory() finds it."""
+    environ = os.environ if environ is None else environ
+    if environ.get("XDG_CONFIG_HOME"):
+        return os.path.join(environ["XDG_CONFIG_HOME"], "firn", "firn.cfg")
+    if environ.get("APPDATA"):
+        return os.path.join(environ["APPDATA"], "firn", "firn.cfg")
+    if environ.get("HOME"):
+        if sys.platform == "darwin":
+            return os.path.join(environ["HOME"], "Library", "Application Support", "Firn", "firn.cfg")
+        return os.path.join(environ["HOME"], ".config", "firn", "firn.cfg")
+    return None
+
+
+def parse_server(spec):
+    """"NAME|URL" -> (name, url), split at the first bar as Firn does."""
+    name, bar, url = spec.strip().partition("|")
+    name, url = name.strip(), url.strip()
+    if not bar or not name or not url or "\n" in spec or "\r" in spec:
+        raise ValueError(f"an image model server is NAME|URL, not {spec!r}")
+    return name, url
+
+
+def read_user_servers(path):
+    """The generate_server and generate_url settings in a firn.cfg, read
+    only; ([], "") when there is no such file."""
+    servers, url = [], ""
+    if not path:
+        return servers, url
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return servers, url
+    for line in lines:
+        key, eq, value = line.partition("=")
+        if not eq:
+            continue
+        if key == "generate_server":
+            try:
+                servers.append(parse_server(value))
+            except ValueError:
+                pass
+        elif key == "generate_url":
+            url = value.strip()
+    return servers, url
+
+
+def plan_servers(user, added, active_choice=None):
+    """Merges the user's servers with those given here. user is (servers,
+    url) from read_user_servers; added a list of (name, url). The active
+    server is active_choice (a name or an address) if given, else the
+    first one added here, else the user's own choice."""
+    servers, active = list(user[0]), user[1]
+    for name, url in added:
+        servers = [(n, u) for n, u in servers if n != name] + [(name, url)]
+    if added:
+        active = added[0][1]
+    if active_choice:
+        by_name = dict(servers)
+        if active_choice in by_name:
+            active = by_name[active_choice]
+        else:
+            active = active_choice
+            if active not in (u for _, u in servers):
+                servers.append((server_name_for(active), active))
+    if active and not servers:
+        servers.append((server_name_for(active), active))
+    if not active and servers:
+        active = servers[0][1]
+    return servers, active
+
+
+def server_name_for(url):
+    """A name for an address given without one: its host, as Firn names a
+    server migrated from an old configuration."""
+    host = urllib.parse.urlsplit(url).hostname if "://" in url else None
+    return (host or url).replace("|", "") or "server"
+
+
+def config_text(servers, active):
+    """The private firn.cfg: the servers and nothing else."""
+    lines = [f"generate_server={name}|{url}" for name, url in servers]
+    if active:
+        lines.append(f"generate_url={active}")
+    return "".join(line + "\n" for line in lines)
 
 
 def find_firn(explicit):
@@ -247,7 +375,10 @@ class Firn:
         env = dict(os.environ, FIRN_DRIVE=self.sock_path, XDG_CONFIG_HOME=os.path.join(self.session, "config"))
         env.setdefault("FIRN_WINDOW", "1280x800")
         env.pop("FIRN_APP", None)
-        os.makedirs(env["XDG_CONFIG_HOME"], exist_ok=True)
+        os.makedirs(os.path.join(env["XDG_CONFIG_HOME"], "firn"), exist_ok=True)
+        if self.opts.servers:
+            with open(os.path.join(env["XDG_CONFIG_HOME"], "firn", "firn.cfg"), "w", encoding="utf-8") as f:
+                f.write(config_text(self.opts.servers, self.opts.active_server))
         if self.opts.display:
             env["DISPLAY"] = self.opts.display
         elif LINUX and (self.opts.headless or not os.environ.get("DISPLAY")):
@@ -500,7 +631,7 @@ class Server:
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "firn", "title": "Firn image editor", "version": SERVER_VERSION},
-                "instructions": INSTRUCTIONS,
+                "instructions": instructions(self.firn.opts.servers, self.firn.opts.active_server),
             })
         elif method == "ping":
             self.reply(rid, {})
@@ -551,14 +682,38 @@ class Server:
         self.worker.join(timeout=10)
 
 
-def main():
+def parse_options(argv=None):
     p = argparse.ArgumentParser(description="MCP server for the Firn image editor (stdio).")
     p.add_argument("--headless", action="store_true", help="run Firn under a private Xvfb")
     p.add_argument("--display", help="run Firn on this X display instead of Xvfb")
     p.add_argument("--socket", help="driver socket to attach to (or to start Firn on)")
     p.add_argument("--firn", help="the firn binary")
-    opts = p.parse_args()
+    p.add_argument("--generate-server", action="append", default=[], metavar="NAME|URL",
+                   help="an image model server to offer (repeatable); the first is active")
+    p.add_argument("--generate-url", metavar="NAME_OR_URL", help="which image model server is active")
+    p.add_argument("--no-user-servers", action="store_true",
+                   help="do not carry the image model servers over from the user's Firn settings")
+    opts = p.parse_args(argv)
     opts.headless = opts.headless or os.environ.get("FIRN_MCP_HEADLESS") == "1"
+    opts.servers, opts.active_server = [], ""
+    try:
+        added = [parse_server(s) for s in opts.generate_server]
+        added += [parse_server(s) for s in os.environ.get("FIRN_MCP_GENERATE_SERVERS", "").split(";") if s.strip()]
+    except ValueError as e:
+        p.error(str(e))
+    user = ([], "")
+    if not opts.no_user_servers:
+        path = user_config_file()
+        user = read_user_servers(path)
+        if user[0] or user[1]:
+            log(f"image model servers from {path}: {', '.join(n for n, _ in user[0]) or 'one address'}")
+    choice = opts.generate_url or os.environ.get("FIRN_MCP_GENERATE_URL") or None
+    opts.servers, opts.active_server = plan_servers(user, added, choice)
+    return opts
+
+
+def main(argv=None):
+    opts = parse_options(argv)
 
     firn = Firn(opts)
 

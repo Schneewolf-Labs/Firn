@@ -17,6 +17,10 @@ section into the next version.
   when there is no display, and stops both by PID when the session ends,
   so it never touches the editor or the settings the user has open. Python
   standard library only; `scripts/mcp_tests.py` checks it end to end.
+  Its private configuration carries over the image model servers from the
+  user's own (only the `generate_server` and `generate_url` lines, read and
+  never written), so `generate.*` works for an agent; `--generate-server
+  NAME|URL` adds more and `--no-user-servers` leaves them out.
 - The New Image dialog asks what the original's did. Presets for the sizes
   people actually start from, dimensions in inches or centimetres against a
   resolution as well as in pixels, a choice of a raster or a vector first

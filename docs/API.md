@@ -161,8 +161,8 @@ no separate tools for them.
 **Lifecycle.** Nothing starts until the first tool call. Then the server
 starts its own Firn on a driver socket inside a fresh temporary folder, with
 `XDG_CONFIG_HOME` pointed into that folder too, so it never reaches an editor
-the user already has open and never reads or rewrites their settings,
-layout or recent files. With no `DISPLAY`, or with `--headless` /
+the user already has open and never sees or rewrites their settings,
+layout or recent files (apart from the image model servers, below). With no `DISPLAY`, or with `--headless` /
 `FIRN_MCP_HEADLESS=1`, it runs Firn under a private Xvfb on whichever display
 number is free (`Xvfb -displayfd`). When its input ends, or on SIGTERM,
 SIGINT or SIGHUP, it sends Firn `quit` (which exits without the
@@ -182,8 +182,32 @@ Everything it logs goes to stderr; stdout is the protocol.
 | `--firn PATH`, `FIRN_BIN` | the `firn` program; otherwise `PATH`, then `build/app/firn` |
 | `FIRN_WINDOW` | window size, default `1280x800`, which is also the screenshot size |
 | `FIRN_MCP_TIMEOUT` | seconds one call may take, default 600 (generation is slow) |
+| `--generate-server "NAME\|URL"` (repeatable), `FIRN_MCP_GENERATE_SERVERS="NAME\|URL;NAME\|URL"` | image model servers to offer; the first one given becomes the active one |
+| `--generate-url NAME_OR_URL`, `FIRN_MCP_GENERATE_URL` | which server is active, by name or address |
+| `--no-user-servers` | do not carry over the user's own image model servers |
 
 It talks to the driver socket itself, so it needs `firn` but not `firn-cli`.
+
+**Image model servers.** A private configuration starts empty, and an agent
+cannot add a server (`generate.server` only switches among configured ones),
+so without help every `generate.*` action would be refused. The server
+therefore seeds the private `firn.cfg` from the user's own: it reads that file
+(found the way `Config::directory()` finds it, `$XDG_CONFIG_HOME/firn/firn.cfg`
+or `~/.config/firn/firn.cfg`) and copies **only** its `generate_server=` and
+`generate_url=` lines -- no recent files, folders, palettes or theme -- and
+never writes to it. Servers from the options above are added after the
+user's, replacing one of the same name. The startup instructions tell the
+agent the servers' names (not their addresses, which can carry a key) and
+that `generate.server` switches between them. A `generate.*` or
+`image.upscale` call returns only once the model's answer is in the document,
+so its `{"ok":true}` is the signal that it finished and there is nothing to
+poll; `state` then shows it as `image.last` and in the layer list. A refusal
+ending "is still running" means a job started from the window is still at
+work.
+
+```sh
+python3 scripts/firn_mcp.py --no-user-servers --generate-server "sdcpp|http://gpu-box:1234"
+```
 
 **Claude Code:**
 
@@ -217,7 +241,9 @@ tool_timeout_sec = 600
 `scripts/mcp_tests.py` runs the server as a client would: the handshake,
 the tool list, the catalogue, actions and their errors, a batch, a
 screenshot, and that closing stdin or sending SIGTERM leaves no Firn or
-Xvfb process behind, checked by PID. It uses `FIRN_BIN`, then
+Xvfb process behind, checked by PID. The main sessions run with
+`--no-user-servers`; the seeding is checked against a stand-in user
+configuration in a temporary folder, never the real one. It uses `FIRN_BIN`, then
 `build/app/firn`, then `PATH`, and skips when there is no Firn.
 
 ```sh

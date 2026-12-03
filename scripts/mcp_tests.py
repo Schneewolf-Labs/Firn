@@ -46,9 +46,9 @@ def alive(pid):
 class Client:
     """A minimal MCP client over the server's stdio."""
 
-    def __init__(self, env):
+    def __init__(self, env, args=()):
         self.errlog = tempfile.TemporaryFile(mode="w+")
-        self.proc = subprocess.Popen([sys.executable, SERVER], env=env, stdin=subprocess.PIPE,
+        self.proc = subprocess.Popen([sys.executable, SERVER, *args], env=env, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=self.errlog, text=True, bufsize=1)
         self.next_id = 0
 
@@ -99,22 +99,147 @@ def check(cond, what):
     print("ok  " + what, flush=True)
 
 
+FAKE_USER_CFG = """recent=/fake/recent.png
+last_directory=/fake/folder
+theme=FakeTheme
+generate_server=Fake A|http://127.0.0.1:9/a
+generate_server=Fake B|openrouter:vendor/model|with-bar
+right_palette=Overview
+generate_url=openrouter:vendor/model|with-bar
+undo_memory_mb=77
+"""
+
+
+def fake_user_config(root):
+    """A stand-in for the user's Firn settings; the real one is never read here."""
+    folder = os.path.join(root, "firn")
+    os.makedirs(folder)
+    path = os.path.join(folder, "firn.cfg")
+    with open(path, "w") as f:
+        f.write(FAKE_USER_CFG)
+    return path
+
+
+def unit_checks():
+    """Seeding the private configuration, without starting anything."""
+    import firn_mcp
+    with tempfile.TemporaryDirectory(prefix="firn-mcp-user-") as fake:
+        path = fake_user_config(fake)
+        before = (os.stat(path).st_mtime_ns, open(path, "rb").read())
+        check(firn_mcp.user_config_file({"XDG_CONFIG_HOME": fake, "HOME": "/nowhere"}) == path,
+              "the user's firn.cfg is found where Firn's Config::directory() keeps it")
+        servers, url = firn_mcp.read_user_servers(path)
+        check(servers == [("Fake A", "http://127.0.0.1:9/a"), ("Fake B", "openrouter:vendor/model|with-bar")]
+              and url == "openrouter:vendor/model|with-bar",
+              "the generate_server and generate_url lines are read, an address may hold a bar")
+        text = firn_mcp.config_text(*firn_mcp.plan_servers((servers, url), []))
+        check(all(line.startswith(("generate_server=", "generate_url=")) for line in text.splitlines())
+              and len(text.splitlines()) == 3 and "Fake" in text and "/fake/" not in text and "77" not in text,
+              "seeding copies only the image model server lines")
+        check(firn_mcp.read_user_servers(os.path.join(fake, "missing.cfg")) == ([], ""),
+              "a missing user configuration seeds nothing")
+
+        added = [firn_mcp.parse_server("Added|http://127.0.0.1:9/added"), firn_mcp.parse_server("Fake A|http://new")]
+        merged, active = firn_mcp.plan_servers((servers, url), added)
+        check(merged[-2:] == added and len(merged) == 3 and active == "http://127.0.0.1:9/added",
+              "--generate-server adds servers, replaces one of the same name, and the first given is active")
+        check(firn_mcp.plan_servers((servers, url), added, "Fake B")[1] == "openrouter:vendor/model|with-bar",
+              "--generate-url picks the active server by name")
+        lone = firn_mcp.plan_servers(([], ""), [], "http://box.lan:1234")
+        check(lone == ([("box.lan", "http://box.lan:1234")], "http://box.lan:1234"),
+              "an address alone becomes a server named after its host")
+        try:
+            firn_mcp.parse_server("no-bar-here")
+            refused = False
+        except ValueError:
+            refused = True
+        check(refused, "a server without NAME|URL is refused")
+
+        saved = dict(os.environ)
+        try:
+            os.environ.pop("FIRN_MCP_GENERATE_URL", None)
+            os.environ.update(XDG_CONFIG_HOME=fake, FIRN_MCP_GENERATE_SERVERS="Env One|http://e1;Env Two|http://e2")
+            opts = firn_mcp.parse_options(["--generate-server", "Flag|http://flag"])
+            check([n for n, _ in opts.servers] == ["Fake A", "Fake B", "Flag", "Env One", "Env Two"]
+                  and opts.active_server == "http://flag",
+                  "flags come before FIRN_MCP_GENERATE_SERVERS, after the user's servers")
+            opts = firn_mcp.parse_options(["--no-user-servers", "--generate-url", "Env Two"])
+            check([n for n, _ in opts.servers] == ["Env One", "Env Two"] and opts.active_server == "http://e2",
+                  "--no-user-servers skips the user's and --generate-url chooses")
+            os.environ.pop("FIRN_MCP_GENERATE_SERVERS")
+            opts = firn_mcp.parse_options(["--no-user-servers"])
+            check(opts.servers == [] and "No image model server" in firn_mcp.instructions(opts.servers, opts.active_server),
+                  "with no servers the instructions say generate.* will be refused")
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+        note = firn_mcp.instructions(merged, active)
+        check("Added (active)" in note and "Fake B" in note and "http" not in note and "generate.server" in note
+              and "nothing to poll" in note, "the instructions name the servers, not their addresses, and say when generation is done")
+        check((os.stat(path).st_mtime_ns, open(path, "rb").read()) == before, "the user's file is untouched")
+
+
+def seeded_session(env):
+    """A live Firn whose servers came from a (fake) user configuration plus a flag."""
+    with tempfile.TemporaryDirectory(prefix="firn-mcp-user-") as fake:
+        path = fake_user_config(fake)
+        before = (os.stat(path).st_mtime_ns, open(path, "rb").read())
+        client = Client(dict(env, XDG_CONFIG_HOME=fake), ["--generate-server", "Added|http://127.0.0.1:9/added"])
+        try:
+            init = client.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                                 "clientInfo": {"name": "mcp_tests", "version": "0"}})
+            note = init["result"]["instructions"]
+            check("Fake A" in note and "Added (active)" in note and "127.0.0.1" not in note,
+                  "initialize names the configured servers to the agent")
+            listed = json.loads(text_of(client.tool("do", {"action": "generate.server"})))
+            names = [(s["name"], s["active"]) for s in listed["servers"]]
+            check(names == [("Fake A", False), ("Fake B", False), ("Added", True)],
+                  "Firn parses the private configuration: the user's servers and the added one, that one active")
+            session = os.path.dirname(re.findall(r"on (\S+drive\.sock)", client.stderr())[0])
+            with open(os.path.join(session, "config", "firn", "firn.cfg")) as f:
+                private = f.read()
+            check("/fake/" not in private and "FakeTheme" not in private and "undo_memory_mb=77" not in private,
+                  "nothing else of the user's reaches the private configuration")
+            switched = json.loads(text_of(client.tool("do", {"action": "generate.server", "args": {"name": "Fake A"}})))
+            check([s["name"] for s in switched["servers"] if s["active"]] == ["Fake A"], "generate.server switches among them")
+            firn_pids, xvfb_pids = client.pids()
+            client.proc.stdin.close()
+            client.proc.wait(timeout=30)
+            deadline = time.time() + 5
+            while any(alive(p) for p in firn_pids + xvfb_pids) and time.time() < deadline:
+                time.sleep(0.1)
+            check(not any(alive(p) for p in firn_pids + xvfb_pids), "and that session also leaves nothing running")
+        finally:
+            if client.proc.poll() is None:
+                client.proc.kill()
+                client.proc.wait()
+            for pid in sum(client.pids(), []):
+                if alive(pid):
+                    os.kill(pid, signal.SIGKILL)
+        check((os.stat(path).st_mtime_ns, open(path, "rb").read()) == before,
+              "switching servers wrote only the private configuration, never the user's")
+
+
 def main():
+    unit_checks()
     firn = find_firn()
     if not firn or not os.path.isfile(firn):
-        print("skip: no firn program found (set FIRN_BIN or build it)")
+        print(f"{passed} unit checks passed; skip the live ones: no firn program found (set FIRN_BIN or build it)")
         return
     env = dict(os.environ, FIRN_BIN=firn)
-    env.pop("FIRN_DRIVE", None)
+    for name in ("FIRN_DRIVE", "FIRN_MCP_GENERATE_SERVERS", "FIRN_MCP_GENERATE_URL"):
+        env.pop(name, None)
+    # The main sessions must not depend on the servers of whoever runs this.
+    private = ["--no-user-servers"]
     if LINUX:
         if shutil.which("Xvfb"):
             env["FIRN_MCP_HEADLESS"] = "1"
         elif not os.environ.get("DISPLAY"):
-            print("skip: no display and no Xvfb")
+            print(f"{passed} unit checks passed; skip the live ones: no display and no Xvfb")
             return
     print(f"testing {SERVER} against {firn}")
 
-    client = Client(env)
+    client = Client(env, private)
     try:
         init = client.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                              "clientInfo": {"name": "mcp_tests", "version": "0"}})
@@ -195,7 +320,7 @@ def main():
         check("Firn pid" in client.stderr() and "stopped" in client.stderr(), "shutdown is logged on stderr")
 
         # SIGTERM takes the same path, with a document that has unsaved changes.
-        client = Client(env)
+        client = Client(env, private)
         client.request("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
                                       "clientInfo": {"name": "mcp_tests", "version": "0"}})
         client.tool("do", {"action": "file.new", "args": {"width": 64, "height": 64}})
@@ -216,6 +341,7 @@ def main():
         for pid in firn_pids + xvfb_pids:   # only what this test started
             if alive(pid):
                 os.kill(pid, signal.SIGKILL)
+    seeded_session(env)
     print(f"{passed} MCP checks passed")
 
 
