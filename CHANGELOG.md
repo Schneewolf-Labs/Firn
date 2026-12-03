@@ -9,9 +9,10 @@ section into the next version.
 ### Added
 - An MCP server, `scripts/firn_mcp.py`, so an agent (egirl, Claude Code,
   Codex, any Model Context Protocol client) can operate Firn through its
-  action API: `firn_describe` for the catalogue and each action's schema,
-  `firn_do` to run one, `firn_state`, and `firn_screenshot`, which returns
-  the window as a PNG for a model that can look. It starts Firn on first
+  action API: `describe` for the catalogue and each action's schema, `do`
+  to run one, `state`, and `screenshot`, which returns the window as a PNG
+  for a model that can look (clients namespace them by server, so egirl
+  shows `firn_do`, Claude Code `mcp__firn__do`). It starts Firn on first
   use on a private socket with a private configuration, under its own Xvfb
   when there is no display, and stops both by PID when the session ends,
   so it never touches the editor or the settings the user has open. Python

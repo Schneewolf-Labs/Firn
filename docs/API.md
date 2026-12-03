@@ -144,14 +144,16 @@ and common drawing-workflow replacements appear in `legacy_replacements`.
 `scripts/firn_mcp.py` is a [Model Context Protocol](https://modelcontextprotocol.io)
 server over stdio, written against the Python standard library alone (3.10
 or later). It puts the action API behind four tools, so any MCP client can
-operate Firn without being taught anything about it:
+operate Firn without being taught anything about it. The names are bare
+because every client already namespaces a server's tools by the server's
+name: `firn_do` in egirl, `mcp__firn__do` in Claude Code, `firn.do` in Codex.
 
 | Tool | What it does |
 |---|---|
-| `firn_describe` | No arguments: every action's name and summary, grouped by prefix, plus the coordinate system, the `batch_safe` actions and the tool names. `{"action": "draw.path"}`: that action's full `input_schema`, defaults and examples. `{"legacy": true}` also lists the original's unschematized commands. |
-| `firn_do` | `{"action": NAME, "args": {...}}` runs one action and returns its JSON reply. A refusal comes back as a tool error (`isError`) carrying Firn's message, so the model can correct itself. `app.batch` makes several edits one atomic undo step. |
-| `firn_state` | What `firn-cli state` prints: documents, size, zoom, selection, history and the layer list. |
-| `firn_screenshot` | The window as it is drawn now, returned as MCP image content (`image/png`), for a model that can look at what it did. |
+| `describe` | No arguments: every action's name and summary, grouped by prefix, plus the coordinate system, the `batch_safe` actions and the tool names. `{"action": "draw.path"}`: that action's full `input_schema`, defaults and examples. `{"legacy": true}` also lists the original's unschematized commands. |
+| `do` | `{"action": NAME, "args": {...}}` runs one action and returns its JSON reply. A refusal comes back as a tool error (`isError`) carrying Firn's message, so the model can correct itself. `app.batch` makes several edits one atomic undo step. |
+| `state` | What `firn-cli state` prints: documents, size, zoom, selection, history and the layer list. |
+| `screenshot` | The window as it is drawn now, returned as MCP image content (`image/png`), for a model that can look at what it did. |
 
 Opening and saving are the `file.open` and `file.save_as` actions; there are
 no separate tools for them.
@@ -191,7 +193,8 @@ claude mcp add firn -e FIRN_MCP_HEADLESS=1 -- python3 /path/to/Firn/scripts/firn
 ```
 
 **egirl** (`[[mcp.servers]]`, stdio form). egirl prefixes each tool with the
-server's name, so this one's arrive as `firn_firn_do` and so on:
+server's name, so these arrive as `firn_describe`, `firn_do`, `firn_state` and
+`firn_screenshot`:
 
 ```toml
 [[mcp.servers]]

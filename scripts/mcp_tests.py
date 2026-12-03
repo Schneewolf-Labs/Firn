@@ -126,57 +126,57 @@ def main():
         check(client.pids() == ([], []), "nothing is started before the first tool call")
 
         tools = {t["name"]: t for t in client.request("tools/list")["result"]["tools"]}
-        check(set(tools) == {"firn_describe", "firn_do", "firn_state", "firn_screenshot"}
+        check(set(tools) == {"describe", "do", "state", "screenshot"}
               and all(t["inputSchema"]["type"] == "object" and t["description"] for t in tools.values())
-              and tools["firn_do"]["inputSchema"]["required"] == ["action"],
+              and tools["do"]["inputSchema"]["required"] == ["action"],
               "tools/list offers the four tools with schemas")
-        check("firn_describe" in tools["firn_do"]["description"] and "app.batch" in tools["firn_do"]["description"],
-              "firn_do points at firn_describe and app.batch")
+        check("`describe`" in tools["do"]["description"] and "app.batch" in tools["do"]["description"],
+              "do points at describe and app.batch")
         check(client.request("tools/call", {"name": "firn_nope", "arguments": {}})["error"]["code"] == -32602,
               "an unknown tool is a protocol error")
         check(client.request("resources/list")["error"]["code"] == -32601, "an unknown method is reported")
 
-        catalogue = json.loads(text_of(client.tool("firn_describe")))
+        catalogue = json.loads(text_of(client.tool("describe")))
         names = {a["name"] for group in catalogue["actions"].values() for a in group}
         check({"file.new", "file.open", "file.save_as", "generate.image", "draw.rectangle", "app.batch"} <= names
               and "coordinate_system" in catalogue and "draw.rectangle" in catalogue["batch_safe"],
-              "firn_describe lists the catalogue grouped by prefix")
+              "describe lists the catalogue grouped by prefix")
         check(all(a["name"].startswith(prefix + ".") for prefix, group in catalogue["actions"].items() for a in group),
               "each group holds its own prefix")
-        one = json.loads(text_of(client.tool("firn_describe", {"action": "draw.rectangle"})))
+        one = json.loads(text_of(client.tool("describe", {"action": "draw.rectangle"})))
         check(one["name"] == "draw.rectangle" and "x" in one["input_schema"]["properties"],
-              "firn_describe with an action returns its input_schema")
-        missing = client.tool("firn_describe", {"action": "no.such_action"})
+              "describe with an action returns its input_schema")
+        missing = client.tool("describe", {"action": "no.such_action"})
         check(missing.get("isError") is True, "describing an unknown action is a tool error")
-        legacy = json.loads(text_of(client.tool("firn_describe", {"legacy": True})))
+        legacy = json.loads(text_of(client.tool("describe", {"legacy": True})))
         check(len(legacy["legacy_commands"]) > 50, "legacy commands are listed on request")
 
-        made = client.tool("firn_do", {"action": "file.new", "args": {"width": 200, "height": 100, "color": "#336699"}})
-        check(not made.get("isError") and json.loads(text_of(made))["ok"] is True, "firn_do file.new succeeds")
-        state = json.loads(text_of(client.tool("firn_state")))
+        made = client.tool("do", {"action": "file.new", "args": {"width": 200, "height": 100, "color": "#336699"}})
+        check(not made.get("isError") and json.loads(text_of(made))["ok"] is True, "do file.new succeeds")
+        state = json.loads(text_of(client.tool("state")))
         check(state["documents"] == 1 and state["image"]["width"] == 200 and state["image"]["height"] == 100,
-              "firn_state shows the new document")
+              "state shows the new document")
 
-        bad = client.tool("firn_do", {"action": "nope.missing"})
+        bad = client.tool("do", {"action": "nope.missing"})
         check(bad.get("isError") is True and "nope.missing" in text_of(bad), "a bad action is a tool error with Firn's message")
-        typed = client.tool("firn_do", {"action": "draw.rectangle", "args": {"x": "ten"}})
+        typed = client.tool("do", {"action": "draw.rectangle", "args": {"x": "ten"}})
         check(typed.get("isError") is True and text_of(typed), "parameters that break the schema are refused")
-        check(client.tool("firn_do", {"args": {}}).get("isError") is True, "firn_do without an action is refused")
+        check(client.tool("do", {"args": {}}).get("isError") is True, "do without an action is refused")
 
-        drawn = client.tool("firn_do", {"action": "app.batch", "args": {"name": "MCP shapes", "actions": [
+        drawn = client.tool("do", {"action": "app.batch", "args": {"name": "MCP shapes", "actions": [
             {"action": "draw.rectangle", "params": {"x": 20, "y": 20, "width": 80, "height": 50, "fill": "#ffcc00"}},
             {"action": "draw.ellipse", "params": {"x": 110, "y": 20, "width": 60, "height": 60, "fill": "#cc2244"}}]}})
-        check(not drawn.get("isError") and json.loads(text_of(drawn))["count"] == 2, "app.batch draws through firn_do")
-        state = json.loads(text_of(client.tool("firn_state")))
+        check(not drawn.get("isError") and json.loads(text_of(drawn))["count"] == 2, "app.batch draws through do")
+        state = json.loads(text_of(client.tool("state")))
         check(state["image"]["last"] == "MCP shapes" and state["image"]["modified"], "the batch is one history entry")
 
-        shot = client.tool("firn_screenshot")
+        shot = client.tool("screenshot")
         block = shot["content"][0]
         png = base64.b64decode(block["data"])
         width, height = int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")
         check(block["type"] == "image" and block["mimeType"] == "image/png" and png.startswith(b"\x89PNG\r\n\x1a\n")
               and width > 0 and height > 0 and len(png) > 1000,
-              f"firn_screenshot returns a PNG ({width}x{height}, {len(png)} bytes)")
+              f"screenshot returns a PNG ({width}x{height}, {len(png)} bytes)")
 
         firn_pids, xvfb_pids = client.pids()
         check(len(firn_pids) == 1 and all(alive(p) for p in firn_pids + xvfb_pids)
@@ -198,8 +198,8 @@ def main():
         client = Client(env)
         client.request("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
                                       "clientInfo": {"name": "mcp_tests", "version": "0"}})
-        client.tool("firn_do", {"action": "file.new", "args": {"width": 64, "height": 64}})
-        client.tool("firn_do", {"action": "draw.rectangle", "args": {"x": 4, "y": 4, "width": 20, "height": 20, "fill": "#000000"}})
+        client.tool("do", {"action": "file.new", "args": {"width": 64, "height": 64}})
+        client.tool("do", {"action": "draw.rectangle", "args": {"x": 4, "y": 4, "width": 20, "height": 20, "fill": "#000000"}})
         firn_pids, xvfb_pids = client.pids()
         client.proc.send_signal(signal.SIGTERM)
         client.proc.wait(timeout=30)

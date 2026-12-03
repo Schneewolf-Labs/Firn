@@ -6,10 +6,10 @@ editor through its action API (docs/API.md).
 
 Speaks JSON-RPC 2.0 over stdio (one message per line) and offers four tools:
 
-    firn_describe(action?, legacy?)   the action catalogue, or one action's full schema
-    firn_do(action, args?)            run one action; Firn's JSON reply, or an error
-    firn_state()                      what is open, as JSON
-    firn_screenshot()                 the window as a PNG image
+    describe(action?, legacy?)   the action catalogue, or one action's full schema
+    do(action, args?)            run one action; Firn's JSON reply, or an error
+    state()                      what is open, as JSON
+    screenshot()                 the window as a PNG image
 
 Firn is started lazily, on the first tool call, on a private driver socket in
 a temporary folder and with a private configuration folder, so it never
@@ -53,29 +53,29 @@ class FirnError(Exception):
 
 TOOLS = [
     {
-        "name": "firn_describe",
+        "name": "describe",
         "description": (
             "List what Firn, a raster image editor, can do. With no arguments: every action's name and "
             "one-line summary, grouped by prefix (file, edit, image, layer, select, draw, generate, ...), "
             "plus the coordinate system and the actions allowed inside app.batch. With `action`: that "
-            "action's full JSON Schema (input_schema), defaults and examples. Call this before firn_do, "
-            "and fetch an action's schema before calling it: unknown or mistyped fields are rejected."),
+            "action's full JSON Schema (input_schema), defaults and examples. Call this before the `do` "
+            "tool, and fetch an action's schema before calling it: unknown or mistyped fields are rejected."),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {"type": "string", "description": "A dotted action name, e.g. draw.rectangle. Omit for the catalogue."},
                 "legacy": {"type": "boolean", "description": "Also list the original program's unschematized "
-                           "command names, which firn_do accepts too. Prefer the typed actions.", "default": False},
+                           "command names, which the `do` tool accepts too. Prefer the typed actions.", "default": False},
             },
             "additionalProperties": False,
         },
         "annotations": {"title": "Describe Firn actions", "readOnlyHint": True, "openWorldHint": False},
     },
     {
-        "name": "firn_do",
+        "name": "do",
         "description": (
-            "Run one Firn action and return its JSON reply. Call firn_describe first to find the action "
-            "and its parameters; `args` must match its input_schema exactly. Coordinates are image pixels, "
+            "Run one Firn action and return its JSON reply. Call the `describe` tool first to find "
+            "the action and its parameters; `args` must match its input_schema exactly. Coordinates are image pixels, "
             "origin top left. Most edits need an open image (file.new or file.open). For several edits that "
             "should succeed or fail together and undo as one step, use app.batch with "
             "{\"name\": ..., \"actions\": [{\"action\": ..., \"params\": {...}}, ...]} (only batch_safe "
@@ -84,7 +84,7 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "A dotted action name from firn_describe, e.g. file.new."},
+                "action": {"type": "string", "description": "A dotted action name from the `describe` tool, e.g. file.new."},
                 "args": {"type": "object", "description": "The action's parameters, per its input_schema. Omit or {} for none."},
             },
             "required": ["action"],
@@ -93,7 +93,7 @@ TOOLS = [
         "annotations": {"title": "Run a Firn action", "destructiveHint": True, "openWorldHint": False},
     },
     {
-        "name": "firn_state",
+        "name": "state",
         "description": (
             "Firn's current state as JSON: the active tool, how many documents are open, and for the current "
             "image its size, zoom, selection, undo history position, active layer and the full layer list "
@@ -102,7 +102,7 @@ TOOLS = [
         "annotations": {"title": "Firn state", "readOnlyHint": True, "openWorldHint": False},
     },
     {
-        "name": "firn_screenshot",
+        "name": "screenshot",
         "description": (
             "A PNG screenshot of the Firn window as it is drawn now: the canvas with the image, plus the "
             "editor's palettes and menus around it. Use it to look at the result of an edit."),
@@ -113,8 +113,9 @@ TOOLS = [
 TOOL_NAMES = {t["name"] for t in TOOLS}
 
 INSTRUCTIONS = (
-    "Firn is a layered raster image editor. Start with firn_describe to see its actions, then firn_do to "
-    "run them (file.new makes an image). firn_state reports the layers; firn_screenshot shows the window. "
+    "Firn is a layered raster image editor. Start with the `describe` tool to see its actions, then "
+    "`do` to run them (file.new makes an image). `state` reports the layers; `screenshot` shows the "
+    "window. "
     "The editor runs privately for this session and closes when the session ends, so save work with "
     "file.save_as before finishing.")
 
@@ -402,7 +403,7 @@ def describe(firn, action=None, legacy=False):
         "actions": groups,
         "batch_safe": [a["name"] for a in full.get("actions", []) if a.get("batch_safe")],
         "tools": full.get("tools", []),
-        "next": "firn_describe {\"action\": NAME} gives that action's input_schema; run it with firn_do.",
+        "next": "the `describe` tool with {\"action\": NAME} gives that action's input_schema; run it with `do`.",
     }
     if legacy:
         out["legacy_commands"] = full.get("commands", [])
@@ -410,7 +411,7 @@ def describe(firn, action=None, legacy=False):
         out["legacy_replacements"] = full.get("legacy_replacements")
     else:
         out["legacy"] = (f"{len(full.get('commands', []))} commands of the original program are accepted too, "
-                         "without schemas; firn_describe {\"legacy\": true} lists them.")
+                         "without schemas; `describe` with {\"legacy\": true} lists them.")
     return out
 
 
@@ -426,27 +427,27 @@ def call_tool(firn, name, args):
     if not isinstance(args, dict):
         return text_result("arguments must be an object", error=True)
     try:
-        if name == "firn_describe":
+        if name == "describe":
             action = args.get("action")
             if action is not None and not isinstance(action, str):
                 return text_result("action must be a string", error=True)
             return text_result(describe(firn, action, bool(args.get("legacy"))))
-        if name == "firn_do":
+        if name == "do":
             action, params = args.get("action"), args.get("args", {})
             if not isinstance(action, str) or not action:
-                return text_result("firn_do needs an action name (see firn_describe)", error=True)
+                return text_result("`do` needs an action name (see the `describe` tool)", error=True)
             if params is None:
                 params = {}
             if not isinstance(params, dict):
                 return text_result("args must be a JSON object", error=True)
             return text_result(firn.action(action, params))
-        if name == "firn_state":
+        if name == "state":
             payload = firn.call("state_json")
             try:
                 return text_result(json.loads(payload))
             except ValueError:
                 return text_result(payload, error=payload.startswith("error"))
-        if name == "firn_screenshot":
+        if name == "screenshot":
             png = firn.screenshot()
             return {"content": [{"type": "image", "mimeType": "image/png",
                                  "data": base64.b64encode(png).decode("ascii")}]}

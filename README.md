@@ -85,8 +85,8 @@ the original program's `.PspScript` files.
 
 Agents can drive it directly: `scripts/firn_mcp.py` is an MCP server
 (Python standard library only) that puts the same actions behind four tools,
-`firn_describe`, `firn_do`, `firn_state` and `firn_screenshot`, the last
-returning the window as an image so a model can see what it did. It starts
+`describe`, `do`, `state` and `screenshot`, the last returning the window as
+an image so a model can see what it did. It starts
 its own private, headless Firn on first use and stops it when the session
 ends. `claude mcp add firn -- python3 /path/to/Firn/scripts/firn_mcp.py`
 sets it up for Claude Code; [docs/API.md](docs/API.md#mcp-server) has the
