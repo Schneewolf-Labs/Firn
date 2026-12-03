@@ -139,6 +139,117 @@ such as numeric strings that were previously coerced. Legacy commands keep
 their original permissive parsing, are explicitly marked as unschematized,
 and common drawing-workflow replacements appear in `legacy_replacements`.
 
+## MCP server
+
+`scripts/firn_mcp.py` is a [Model Context Protocol](https://modelcontextprotocol.io)
+server over stdio, written against the Python standard library alone (3.10
+or later). It puts the action API behind four tools, so any MCP client can
+operate Firn without being taught anything about it. The names are bare
+because every client already namespaces a server's tools by the server's
+name: `firn_do` in egirl, `mcp__firn__do` in Claude Code, `firn.do` in Codex.
+
+| Tool | What it does |
+|---|---|
+| `describe` | No arguments: every action's name and summary, grouped by prefix, plus the coordinate system, the `batch_safe` actions and the tool names. `{"action": "draw.path"}`: that action's full `input_schema`, defaults and examples. `{"legacy": true}` also lists the original's unschematized commands. |
+| `do` | `{"action": NAME, "args": {...}}` runs one action and returns its JSON reply. A refusal comes back as a tool error (`isError`) carrying Firn's message, so the model can correct itself. `app.batch` makes several edits one atomic undo step. |
+| `state` | What `firn-cli state` prints: documents, size, zoom, selection, history and the layer list. |
+| `screenshot` | The window as it is drawn now, returned as MCP image content (`image/png`), for a model that can look at what it did. |
+
+Opening and saving are the `file.open` and `file.save_as` actions; there are
+no separate tools for them.
+
+**Lifecycle.** Nothing starts until the first tool call. Then the server
+starts its own Firn on a driver socket inside a fresh temporary folder, with
+`XDG_CONFIG_HOME` pointed into that folder too, so it never reaches an editor
+the user already has open and never sees or rewrites their settings,
+layout or recent files (apart from the image model servers, below). With no `DISPLAY`, or with `--headless` /
+`FIRN_MCP_HEADLESS=1`, it runs Firn under a private Xvfb on whichever display
+number is free (`Xvfb -displayfd`). When its input ends, or on SIGTERM,
+SIGINT or SIGHUP, it sends Firn `quit` (which exits without the
+unsaved-changes prompt, so save first), then stops Firn and Xvfb **by PID**
+if either lingers, and removes the folder. On Linux both children also carry
+a parent-death signal, so even a server that is killed outright leaves
+nothing behind. If Firn itself dies mid-session, the next call says so and
+the one after starts a fresh instance. Screenshots go through the driver's
+`app.screenshot` into that private folder and are deleted once read.
+Everything it logs goes to stderr; stdout is the protocol.
+
+| Option | Meaning |
+|---|---|
+| `--headless`, `FIRN_MCP_HEADLESS=1` | always use a private Xvfb, even with a display |
+| `--display :N` | run Firn on that existing X display instead |
+| `--socket PATH` | attach to the Firn already listening there (left running at the end); if none is, start one there |
+| `--firn PATH`, `FIRN_BIN` | the `firn` program; otherwise `PATH`, then `build/app/firn` |
+| `FIRN_WINDOW` | window size, default `1280x800`, which is also the screenshot size |
+| `FIRN_MCP_TIMEOUT` | seconds one call may take, default 600 (generation is slow) |
+| `--generate-server "NAME\|URL"` (repeatable), `FIRN_MCP_GENERATE_SERVERS="NAME\|URL;NAME\|URL"` | image model servers to offer; the first one given becomes the active one |
+| `--generate-url NAME_OR_URL`, `FIRN_MCP_GENERATE_URL` | which server is active, by name or address |
+| `--no-user-servers` | do not carry over the user's own image model servers |
+
+It talks to the driver socket itself, so it needs `firn` but not `firn-cli`.
+
+**Image model servers.** A private configuration starts empty, and an agent
+cannot add a server (`generate.server` only switches among configured ones),
+so without help every `generate.*` action would be refused. The server
+therefore seeds the private `firn.cfg` from the user's own: it reads that file
+(found the way `Config::directory()` finds it, `$XDG_CONFIG_HOME/firn/firn.cfg`
+or `~/.config/firn/firn.cfg`) and copies **only** its `generate_server=` and
+`generate_url=` lines -- no recent files, folders, palettes or theme -- and
+never writes to it. Servers from the options above are added after the
+user's, replacing one of the same name. The startup instructions tell the
+agent the servers' names (not their addresses, which can carry a key) and
+that `generate.server` switches between them. A `generate.*` or
+`image.upscale` call returns only once the model's answer is in the document,
+so its `{"ok":true}` is the signal that it finished and there is nothing to
+poll; `state` then shows it as `image.last` and in the layer list. A refusal
+ending "is still running" means a job started from the window is still at
+work.
+
+```sh
+python3 scripts/firn_mcp.py --no-user-servers --generate-server "sdcpp|http://gpu-box:1234"
+```
+
+**Claude Code:**
+
+```sh
+claude mcp add firn -- python3 /path/to/Firn/scripts/firn_mcp.py
+claude mcp add firn -e FIRN_MCP_HEADLESS=1 -- python3 /path/to/Firn/scripts/firn_mcp.py  # keep it off screen
+```
+
+**egirl** (`[[mcp.servers]]`, stdio form). egirl prefixes each tool with the
+server's name, so these arrive as `firn_describe`, `firn_do`, `firn_state` and
+`firn_screenshot`:
+
+```toml
+[[mcp.servers]]
+name = "firn"
+command = "python3"
+args = ["/path/to/Firn/scripts/firn_mcp.py", "--headless"]
+```
+
+**Codex** (`~/.codex/config.toml`); raise the tool timeout if it will run
+`generate.*` actions, which wait for the image model:
+
+```toml
+[mcp_servers.firn]
+command = "python3"
+args = ["/path/to/Firn/scripts/firn_mcp.py"]
+env = { FIRN_MCP_HEADLESS = "1" }
+tool_timeout_sec = 600
+```
+
+`scripts/mcp_tests.py` runs the server as a client would: the handshake,
+the tool list, the catalogue, actions and their errors, a batch, a
+screenshot, and that closing stdin or sending SIGTERM leaves no Firn or
+Xvfb process behind, checked by PID. The main sessions run with
+`--no-user-servers`; the seeding is checked against a stand-in user
+configuration in a temporary folder, never the real one. It uses `FIRN_BIN`, then
+`build/app/firn`, then `PATH`, and skips when there is no Firn.
+
+```sh
+python3 scripts/mcp_tests.py [build-dir]
+```
+
 ## Isolated instances
 
 Use `--socket PATH` to connect to a particular instance. `--launch` reuses

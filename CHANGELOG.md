@@ -7,6 +7,20 @@ section into the next version.
 ## Unreleased
 
 ### Added
+- An MCP server, `scripts/firn_mcp.py`, so an agent (egirl, Claude Code,
+  Codex, any Model Context Protocol client) can operate Firn through its
+  action API: `describe` for the catalogue and each action's schema, `do`
+  to run one, `state`, and `screenshot`, which returns the window as a PNG
+  for a model that can look (clients namespace them by server, so egirl
+  shows `firn_do`, Claude Code `mcp__firn__do`). It starts Firn on first
+  use on a private socket with a private configuration, under its own Xvfb
+  when there is no display, and stops both by PID when the session ends,
+  so it never touches the editor or the settings the user has open. Python
+  standard library only; `scripts/mcp_tests.py` checks it end to end.
+  Its private configuration carries over the image model servers from the
+  user's own (only the `generate_server` and `generate_url` lines, read and
+  never written), so `generate.*` works for an agent; `--generate-server
+  NAME|URL` adds more and `--no-user-servers` leaves them out.
 - The New Image dialog asks what the original's did. Presets for the sizes
   people actually start from, dimensions in inches or centimetres against a
   resolution as well as in pixels, a choice of a raster or a vector first
