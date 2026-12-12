@@ -171,27 +171,39 @@ Mask polyline(int w, int h, const std::vector<std::pair<float, float>>& pts, flo
     Mask m(w, h);
     if (pts.empty()) return m;
     const float r = std::max(width * 0.5f, 0.5f);
-    // Coverage from distance to the nearest segment; 1px antialiasing band.
-    float minx = pts[0].first, maxx = minx, miny = pts[0].second, maxy = miny;
-    for (const auto& p : pts) { minx = std::min(minx, p.first); maxx = std::max(maxx, p.first); miny = std::min(miny, p.second); maxy = std::max(maxy, p.second); }
-    const int x0 = std::max(0, static_cast<int>(std::floor(minx - r - 1))), x1 = std::min(w, static_cast<int>(std::ceil(maxx + r + 1)) + 1);
-    const int y0 = std::max(0, static_cast<int>(std::floor(miny - r - 1))), y1 = std::min(h, static_cast<int>(std::ceil(maxy + r + 1)) + 1);
-    for (int y = y0; y < y1; ++y)
-        for (int x = x0; x < x1; ++x) {
-            const float px = x + 0.5f, py = y + 0.5f;
-            float best = 1e9f;
-            for (size_t i = 0; i < pts.size(); ++i) {
-                const auto& a = pts[i];
-                const auto& b = pts[std::min(i + 1, pts.size() - 1)];
-                const float dx = b.first - a.first, dy = b.second - a.second;
-                const float len2 = dx * dx + dy * dy;
+    // Maximum coverage over segments is equivalent to minimum distance.
+    // Visit only each segment's padded span. The final point also covers
+    // single-point strokes and the exact endpoint of the last segment.
+    const float pad = r + 1.0f;
+    for (size_t i = 0; i < pts.size(); ++i) {
+        const auto& a = pts[i];
+        const auto& b = pts[std::min(i + 1, pts.size() - 1)];
+        const float dx = b.first - a.first, dy = b.second - a.second;
+        const float len2 = dx * dx + dy * dy;
+        const int y0 = std::max(0, static_cast<int>(std::floor(std::min(a.second, b.second) - pad)));
+        const int y1 = std::min(h, static_cast<int>(std::ceil(std::max(a.second, b.second) + pad)));
+        for (int y = y0; y < y1; ++y) {
+            const float py = y + 0.5f;
+            float left = a.first, right = b.first;
+            // Only points within pad of this row can contribute, even on
+            // a long diagonal crossing the entire canvas.
+            if (std::abs(dy) > 2 * pad) {
+                left = a.first + dx * std::clamp((py - pad - a.second) / dy, 0.0f, 1.0f);
+                right = a.first + dx * std::clamp((py + pad - a.second) / dy, 0.0f, 1.0f);
+            }
+            const int x0 = std::max(0, static_cast<int>(std::floor(std::min(left, right) - pad)));
+            const int x1 = std::min(w, static_cast<int>(std::ceil(std::max(left, right) + pad)));
+            for (int x = x0; x < x1; ++x) {
+                if (m.at(x, y) == 255) continue;
+                const float px = x + 0.5f;
                 const float t = len2 > 0 ? std::clamp(((px - a.first) * dx + (py - a.second) * dy) / len2, 0.0f, 1.0f) : 0.0f;
                 const float cx = a.first + dx * t, cy = a.second + dy * t;
-                best = std::min(best, std::hypot(px - cx, py - cy));
+                const float d = std::hypot(px - cx, py - cy);
+                const float cov = antialias ? r + 0.5f - d : (d <= r ? 1.0f : 0.0f);
+                if (cov > 0.0f) m.at(x, y) = std::max(m.at(x, y), to_u8(cov));
             }
-            const float cov = antialias ? std::clamp(r + 0.5f - best, 0.0f, 1.0f) : (best <= r ? 1.0f : 0.0f);
-            if (cov > 0.0f) m.at(x, y) = to_u8(cov);
         }
+    }
     return m;
 }
 

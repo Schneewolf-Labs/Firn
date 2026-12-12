@@ -1,4 +1,5 @@
 // Minimal assert-based tests; no framework dependency yet.
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -888,6 +889,30 @@ static void test_text_and_polyline() {
     CHECK(line.at(10, 2) == 0 && line.at(0, 5) == 255 && line.at(19, 5) == 0);  // round cap reaches x=0
     CHECK(line.at(10, 3) > 0 && line.at(10, 3) < 255);  // antialiased edge
 
+    // Compare the bounded spans against exhaustive nearest-segment
+    // coverage, including clipped edges, crossings and zero-length lines.
+    using Points = std::vector<std::pair<float, float>>;
+    for (const Points& pts : {Points{{2.25f, 4.75f}},
+                             Points{{-3, 37}, {48, -9}, {48, -9}, {2, 1}, {32, 35}, {4, 35}, {4, -8}}}) {
+        for (bool aa : {false, true}) for (float width : {0.4f, 1.5f, 7.3f, 23.0f}) {
+            const Mask m = mask::polyline(42, 38, pts, width, aa);
+            const float r = std::max(width * 0.5f, 0.5f);
+            for (int y = 0; y < m.height(); ++y) for (int x = 0; x < m.width(); ++x) {
+                const float px = x + 0.5f, py = y + 0.5f;
+                float best = 1e9f;
+                for (size_t i = 0; i < pts.size(); ++i) {
+                    const auto [ax, ay] = pts[i];
+                    const auto [bx, by] = pts[std::min(i + 1, pts.size() - 1)];
+                    const float dx = bx - ax, dy = by - ay, d2 = dx * dx + dy * dy;
+                    const float t = d2 > 0 ? std::clamp(((px - ax) * dx + (py - ay) * dy) / d2, 0.0f, 1.0f) : 0;
+                    best = std::min(best, std::hypot(px - (ax + t * dx), py - (ay + t * dy)));
+                }
+                const float coverage = aa ? std::clamp(r + 0.5f - best, 0.0f, 1.0f) : (best <= r ? 1.0f : 0.0f);
+                CHECK(m.at(x, y) == static_cast<uint8_t>(coverage * 255 + 0.5f));
+            }
+        }
+    }
+
     const char* candidates[] = {"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf"};
     std::shared_ptr<text::Font> font;
     for (const char* c : candidates) if ((font = text::Font::load(c))) break;
@@ -1307,6 +1332,56 @@ static void test_gradient_at_point() {
     g.invert = false;
     g.repeats = 1;
     CHECK(g.at_point(50, 51, 0, 0, 100, 100).r > g.at_point(50, 55, 0, 0, 100, 100).r);
+}
+
+static void test_vector_geometry() {
+    Document doc(80, 60);
+    AddVectorLayerCommand add("Shapes");
+    add.execute(doc);
+    const int index = doc.active_layer();
+    auto shape = vec::make_rectangle(40, 20, 60, 40);
+    shape.fill.kind = vec::PaintStyle::Kind::Solid;
+    shape.fill.color = {208, 18, 40, 255};
+    shape.stroke_width = 4;
+    doc.layer(index).objects.push_back(shape);
+    auto text = vec::make_rectangle(1, 1, 3, 3);
+    text.is_text = true;
+    text.text.size = 16;
+    text.text.baseline = 12;
+    text.text.x = 6;
+    text.text.y = 8;
+    doc.layer(index).objects.push_back(text);
+    doc.rasterize_vector_layer(index);
+    auto check_shape = [&](int x, int y, float stroke) {
+        const Layer& layer = doc.layer(index);
+        CHECK(layer.is_vector() && layer.objects.size() == 2);
+        CHECK(layer.pixels.width() == doc.width() && layer.pixels.height() == doc.height());
+        CHECK(layer.pixels.get(x, y).r == 208 && layer.pixels.get(x, y).a == 255);
+        CHECK(vec::hit_test(layer.objects[0], static_cast<float>(x), static_cast<float>(y), 0));
+        CHECK(layer.objects[0].stroke_width == stroke);
+    };
+    check_shape(50, 30, 4);
+    ResizeCommand resize(40, 30, raster::Filter::Nearest);
+    resize.execute(doc);
+    check_shape(25, 15, 2);
+    const auto& t = doc.layer(index).objects[1].text;
+    CHECK(t.x == 3 && t.y == 4 && t.baseline == 6 && t.size == 8);
+    resize.undo(doc);
+    check_shape(50, 30, 4);
+    ResizeToCommand scale(40, 30, {}, raster::Filter::Nearest, "Upscale");
+    scale.execute(doc);
+    check_shape(25, 15, 2);
+    CropCommand crop({15, 6, 39, 29});
+    crop.execute(doc);
+    check_shape(10, 9, 2);
+    CanvasSizeCommand pad(50, 40, 7, 14, {});
+    pad.execute(doc);
+    check_shape(17, 23, 2);
+    RotateCommand rotate(90, {});
+    rotate.execute(doc);
+    check_shape(17, 17, 2);
+    rotate.undo(doc);
+    check_shape(17, 23, 2);
 }
 
 static void test_vector_core() {
@@ -4932,6 +5007,7 @@ int main() {
     test_content_aware_fill();
     test_edge_directed_resample();
     test_gradient_at_point();
+    test_vector_geometry();
     test_vector_core();
     test_history_limit();
     test_brush_texture();
