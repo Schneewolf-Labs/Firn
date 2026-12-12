@@ -307,7 +307,7 @@ std::vector<Action> build() {
             const std::string before = app.status;
             app.status.clear();
             app.generative_fill(str(p, "prompt"), false);
-            const bool worked = app.status == "Generative Fill done";
+            const bool worked = app.status.rfind("Generative Fill done", 0) == 0;
             const std::string why = app.status;
             app.status = before;
             app.generate_strength = strength_before;
@@ -370,7 +370,7 @@ std::vector<Action> build() {
             app.status.clear();
             app.generate_image(str(p, "prompt"), static_cast<int>(p.get("width").as_number(0)),
                                static_cast<int>(p.get("height").as_number(0)), false);
-            const bool worked = app.status == "Generate done";
+            const bool worked = app.status.rfind("Generate done", 0) == 0;
             const std::string why = app.status;
             app.status = before;
             app.generate_seed = seed_before;
@@ -393,7 +393,7 @@ std::vector<Action> build() {
             const std::string before = app.status;
             app.status.clear();
             app.generative_edit(str(p, "prompt"), false, refs);
-            const bool worked = app.status == "Generative Edit done";
+            const bool worked = app.status.rfind("Generative Edit done", 0) == 0;
             const std::string why = app.status;
             app.status = before;
             app.generate_seed = seed_before;

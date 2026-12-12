@@ -684,7 +684,14 @@ bool App::generate_configured() const {
 // window's position, and composited through the selection so that nothing
 // outside it moves -- which is the whole point of sending a window: the model
 // rewrites its entire frame, and only the selection is wanted.
-static Image place_answer(const firn::gen::Request& req, const Image& before, Image answer, bool onto_nothing) {
+//
+// `whole`, when given, receives everything the model sent back for the
+// window, in place and at the layer's size with nothing around it. It is
+// kept as a hidden layer: the selection is usually only part of what the
+// model got right, and throwing the rest away would mean paying again to
+// see it.
+static Image place_answer(const firn::gen::Request& req, const Image& before, Image answer, bool onto_nothing,
+                          Image* whole = nullptr) {
     using namespace firn;
     Image dst = onto_nothing ? Image(before.width(), before.height(), {0, 0, 0, 0}) : before;
     if (req.place.empty()) {
@@ -709,8 +716,46 @@ static Image place_answer(const firn::gen::Request& req, const Image& before, Im
     // The model's own exposure taken back out, measured where the window
     // still agrees with the picture.
     if (req.match_tone) gen::match_surroundings(framed, before, req.place_region, req.place);
+    if (whole) {
+        *whole = Image(before.width(), before.height(), {0, 0, 0, 0});
+        const raster::Rect box = req.place.clipped(before.width(), before.height());
+        for (int y = box.y0; y < box.y1; ++y)
+            for (int x = box.x0; x < box.x1; ++x) whole->set(x, y, framed.get(x, y));
+    }
     gen::composite_into(dst, framed, req.place_region, req.feather);
     return dst;
+}
+
+// What a hosted model charged, as the status line puts it, or nothing when
+// the backend did not say. Every request to such a service is paid for, and
+// the person paying should not have to go to a dashboard to find out.
+static std::string cost_note(const json::Value& info) {
+    const json::Value* cost = info.find("cost");
+    if (!cost || !cost->is_number()) return {};
+    char buf[48];
+    std::snprintf(buf, sizeof buf, " ($%.3f)", cost->num);
+    return buf;
+}
+
+// What the hidden layer holding a model's whole answer is called: the
+// instruction it answered, so several tries can be told apart.
+static std::string answer_layer_name(const gen::Request& req) {
+    std::string prompt = req.params.get("prompt").as_string("");
+    if (prompt.size() > 48) prompt = prompt.substr(0, 45) + "...";
+    return prompt.empty() ? req.name + " answer" : req.name + ": " + prompt;
+}
+
+// The edit itself and, when there is one, the model's whole answer as a
+// hidden layer above it -- one history entry, so one undo takes both away.
+static std::unique_ptr<Command> kept_answer(const std::string& name, std::unique_ptr<Command> edit,
+                                            const std::string& whole_name, Image whole) {
+    if (whole.empty()) return edit;
+    auto kept = std::make_unique<PasteLayerCommand>(whole_name, std::move(whole), false, name);
+    kept->hidden();
+    std::vector<std::unique_ptr<Command>> parts;
+    parts.push_back(std::move(edit));
+    parts.push_back(std::move(kept));
+    return std::make_unique<CompoundCommand>(name, std::move(parts));
 }
 
 // The plumbing every generation request shares: hand it to the backend on a
@@ -734,13 +779,15 @@ void App::run_generation(gen::Request req, bool background) {
         if (!r.ok) { fail(name + ": " + (r.error.empty() ? std::string("no result") : r.error)); return; }
         if (new_layer && req.place.empty() && req.place_region.empty()) {
             run(std::make_unique<PasteLayerCommand>(name, fit_to_document(r.image), false, name));
-        } else if (new_layer) {
-            run(std::make_unique<PasteLayerCommand>(name, place_answer(req, before, std::move(r.image), true), false, name));
         } else {
-            run(std::make_unique<AdjustCommand>(layer, name,
-                [img = place_answer(req, before, std::move(r.image), false)](Image& i) { i = img; }));
+            Image whole;
+            Image placed = place_answer(req, before, std::move(r.image), new_layer, &whole);
+            std::unique_ptr<Command> edit;
+            if (new_layer) edit = std::make_unique<PasteLayerCommand>(name, std::move(placed), false, name);
+            else edit = std::make_unique<AdjustCommand>(layer, name, [img = std::move(placed)](Image& i) { i = img; });
+            run(kept_answer(name, std::move(edit), answer_layer_name(req), std::move(whole)));
         }
-        say(name + " done");
+        say(name + " done" + cost_note(r.info));
         return;
     }
 
@@ -759,6 +806,7 @@ void App::run_generation(gen::Request req, bool background) {
         std::thread relay([&p, cancel, j] {
             while (p.status.load() != gen::Status::Done && p.status.load() != gen::Status::Failed) {
                 if (cancel->load()) p.cancel.store(true);
+                j->cancellable.store(p.cancellable.load());
                 j->progress.store(std::max(0.0f, p.fraction.load()), std::memory_order_relaxed);
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
@@ -767,8 +815,10 @@ void App::run_generation(gen::Request req, bool background) {
         p.status.store(gen::Status::Done);
         relay.join();
         if (!r.ok) { j->error = r.error; return false; }
+        j->note = cost_note(r.info);
         if (new_layer && req.place.empty() && req.place_region.empty()) j->result = fit_to_document(r.image);
-        else j->result = place_answer(req, j->result, std::move(r.image), new_layer);
+        else j->result = place_answer(req, j->result, std::move(r.image), new_layer, &j->whole);
+        j->whole_name = answer_layer_name(req);
         return true;
     });
     status = "Asking the model...";
@@ -1017,22 +1067,26 @@ void App::draw_background_job() {
             say("Upscaled to " + std::to_string(job->upscale_w) + "x" + std::to_string(job->upscale_h));
         }
     } else if (job->kind == BackgroundJob::Kind::NewLayer) {
-        if (!finished) status = job->error.empty() ? job->name + " cancelled" : job->name + ": " + job->error;
-        else if (!doc) status = job->name + ": the image is gone";
+        if (!finished && job->error.empty()) status = job->name + " cancelled";
+        else if (!finished) fail(job->name + ": " + job->error);
+        else if (!doc) fail(job->name + ": the image is gone");
         else {
-            run(std::make_unique<PasteLayerCommand>(job->layer_name, std::move(job->result), false, job->name));
-            status = job->name + " done";
+            run(kept_answer(job->name, std::make_unique<PasteLayerCommand>(job->layer_name, std::move(job->result), false, job->name),
+                            job->whole_name, std::move(job->whole)));
+            say(job->name + " done" + job->note);
         }
     } else {
         const size_t layer = job->layer;
-        if (!finished) status = job->error.empty() ? job->name + " cancelled" : job->name + ": " + job->error;
-        else if (!doc || layer >= doc->layer_count() || !doc->layer(layer).is_raster()) status = job->name + ": the layer is gone";
+        if (!finished && job->error.empty()) status = job->name + " cancelled";
+        else if (!finished) fail(job->name + ": " + job->error);
+        else if (!doc || layer >= doc->layer_count() || !doc->layer(layer).is_raster()) fail(job->name + ": the layer is gone");
         else {
             // The work is done, so the command only has to hand the pixels
             // over; a redo copies them rather than filling again.
-            run(std::make_unique<AdjustCommand>(layer, job->name,
-                                                [img = std::move(job->result)](Image& i) { i = img; }));
-            status = job->name + " done";
+            std::unique_ptr<Command> edit = std::make_unique<AdjustCommand>(
+                layer, job->name, [img = std::move(job->result)](Image& i) { i = img; });
+            run(kept_answer(job->name, std::move(edit), job->whole_name, std::move(job->whole)));
+            say(job->name + " done" + job->note);
         }
     }
     job.reset();

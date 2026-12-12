@@ -7,6 +7,7 @@
 
 #include "App.h"
 #include "GenerateBackend.h"
+#include "OpenRouter.h"
 #include "ui/MenuBuilder.h"
 #include "ui/MenuState.h"
 #include "ui/Shortcut.h"
@@ -764,7 +765,7 @@ void App::draw_dialogs() {
             // addresses are a named list rather than a single field.
             ImGui::TextUnformatted("Image model servers");
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("stable-diffusion.cpp servers, on this machine or elsewhere.\nOne holds one model, so list the ones you use and pick\nbetween them in the Generate palette. Off while empty.");
+                ImGui::SetTooltip("stable-diffusion.cpp servers, on this machine or elsewhere,\nor hosted models written openrouter:<model>. One server holds\none model, so list the ones you use and pick between them in\nthe Generate palette. Off while empty.");
             if (c.generate_servers.empty()) ImGui::TextDisabled("None: generation, fill and edit are off.");
             int remove = -1;
             for (size_t i = 0; i < c.generate_servers.size(); ++i) {
@@ -806,6 +807,51 @@ void App::draw_dialogs() {
                     c.generate_url = c.generate_servers.empty() ? std::string() : c.generate_servers.front().url;
             }
             if (ImGui::SmallButton("Add server")) c.generate_servers.push_back({"", ""});
+            ImGui::SameLine();
+            // A hosted model is an entry like any other; this only saves
+            // looking up the address form. The id can be changed to any of
+            // OpenRouter's image models.
+            if (ImGui::SmallButton("Add OpenRouter model"))
+                c.generate_servers.push_back({"Gemini 3.1 Flash Image", firn::openrouter::address_for("google/gemini-3.1-flash-image")});
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Gemini, GPT Image, Seedream, FLUX and others through one key.\nEdit the part after openrouter: to choose another model;\nopenrouter.ai/models lists the ones that make images.\nThe part of the picture being edited is sent to OpenRouter\nand the model's provider, and each picture is paid for.");
+            // The key is read from the environment first, so a key exported
+            // in the shell is never copied into a file; otherwise it is kept
+            // in a file of its own that only this user can read.
+            bool any_openrouter = false;
+            for (const auto& g : c.generate_servers) any_openrouter |= firn::openrouter::is_address(g.url);
+            if (any_openrouter) {
+                static char key_buf[256] = "";
+                std::string source;
+                const bool have_key = !firn::openrouter::key(&source).empty();
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted("OpenRouter key");
+                ImGui::SameLine();
+                if (source == "OPENROUTER_API_KEY") {
+                    ImGui::TextDisabled("from OPENROUTER_API_KEY");
+                } else {
+                    ImGui::SetNextItemWidth(260);
+                    ImGui::InputTextWithHint("##orkey", have_key ? "saved; type a new one to replace it" : "sk-or-...",
+                                             key_buf, sizeof key_buf, ImGuiInputTextFlags_Password);
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(key_buf[0] == 0);
+                    if (ImGui::SmallButton("Save key")) {
+                        std::string err;
+                        if (firn::openrouter::save_key(key_buf, &err)) say("OpenRouter key saved");
+                        else fail("The OpenRouter key was not saved: " + err);
+                        std::fill(std::begin(key_buf), std::end(key_buf), '\0');
+                    }
+                    ImGui::EndDisabled();
+                    if (have_key) {
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton("Forget key")) {
+                            std::string err;
+                            firn::openrouter::save_key("", &err);
+                            say("OpenRouter key removed");
+                        }
+                    }
+                }
+            }
         }
         ImGui::SetNextItemWidth(160); ImGui::InputInt("New image width", &c.new_width);
         ImGui::SetNextItemWidth(160); ImGui::InputInt("New image height", &c.new_height);

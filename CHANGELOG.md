@@ -21,6 +21,32 @@ section into the next version.
   user's own (only the `generate_server` and `generate_url` lines, read and
   never written), so `generate.*` works for an agent; `--generate-server
   NAME|URL` adds more and `--no-user-servers` leaves them out.
+- Hosted image models through OpenRouter. "Add OpenRouter model" in
+  Preferences adds Gemini 3.1 Flash Image (or any of OpenRouter's image
+  models, written `openrouter:<model id>`) to the server list, and the
+  Generate palette picks it like any other server. The key comes from
+  `OPENROUTER_API_KEY` or is stored in a file only you can read, and never
+  goes on a command line. What each model takes -- aspect ratios,
+  resolutions, how many reference pictures, a seed -- is read from
+  OpenRouter's own list, and settings that do not apply are hidden. Fill
+  works with these models although none takes a mask: a window of the
+  picture is sent with the instruction and the answer is composited back
+  through the selection, so nothing outside it changes. The status line says
+  what each request cost.
+- While the Generate palette is open, the canvas outlines the square of
+  picture a Fill would send around the selection, so the context the model
+  gets can be judged before asking. A Fill also keeps the model's whole
+  answer for that square as a hidden layer above the one it edited, named
+  after the instruction, so what the selection cut away is still there to
+  use; one undo removes both.
+- Fill works with any model that edits by instruction, not only ones that
+  take a mask, and a generation's Cancel button now disappears once the
+  service can no longer stop the work.
+- The Crop tool's position and size can be typed. The options bar shows X,
+  Y, W and H as number fields that follow the rectangle while it is dragged
+  and move or resize it when a value is typed or stepped; with no rectangle
+  yet they start from the whole image. Pressing Enter to confirm a number
+  does not crop.
 - The New Image dialog asks what the original's did. Presets for the sizes
   people actually start from, dimensions in inches or centimetres against a
   resolution as well as in pixels, a choice of a raster or a vector first

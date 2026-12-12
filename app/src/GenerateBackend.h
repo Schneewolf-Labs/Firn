@@ -8,6 +8,10 @@
 // speaking its native async API) over HTTP. Like the update check, it shells
 // out to curl or PowerShell rather than bringing an HTTP library into a
 // program that has managed without one.
+//
+// An address of the form "openrouter:<model>" is a hosted model instead
+// (OpenRouter.h). Every function here hands those on, so the rest of the
+// program reads one address and does not care which kind it is.
 namespace firn::genhttp {
 
 // True when the tool this needs is on the machine.
@@ -37,6 +41,16 @@ struct Capabilities {
     // inpaint. The panel enables its controls from these rather than from
     // a list of model names that would go out of date.
     bool takes_init = false, takes_mask = false, takes_refs = false, takes_lora = false;
+    // Whether the diffusion knobs -- steps, guidance, sampler, scheduler and
+    // a negative prompt -- mean anything. A hosted model takes none of them,
+    // and a panel offering them would be offering settings that go nowhere.
+    bool sampling = true;
+    bool takes_seed = true;
+    // A hosted model takes a shape rather than a size: one of these aspect
+    // ratios at one of these resolution classes (gen::nearest_aspect and
+    // gen::resolution_for choose). Empty for a server that takes pixels.
+    std::vector<std::string> aspects, resolutions;
+    int max_refs = 0;   // how many pictures it will look at; 0 = no limit given
     int min_width = 0, max_width = 0, min_height = 0, max_height = 0, max_batch = 0;
     // Model-backed upscalers, and whether this server has the route that
     // runs one on its own. An older server lists upscalers it can only use

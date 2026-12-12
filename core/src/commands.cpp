@@ -256,7 +256,9 @@ void PasteLayerCommand::execute(Document& doc) {
     layer->pixels = pixels_;
     layer->depth = depth;
     layer->floating = floating_;
+    layer->visible = !hidden_;
     doc.insert_layer(std::move(layer), index_);
+    if (hidden_) doc.set_active_layer(prev_active_);
 }
 
 void PasteLayerCommand::undo(Document& doc) {

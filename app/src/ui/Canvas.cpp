@@ -9,6 +9,7 @@
 #include "firn/icc.h"
 #include "imgui.h"
 #include "imgui_internal.h"   // ImGuiWindow, to tell the canvas from the dialog over it
+#include "ui/GenerateState.h"
 #include "ui/Shortcut.h"
 
 // The image window. Draws the composite texture with zoom/pan, a checkerboard
@@ -515,6 +516,22 @@ void App::draw_canvas_view(ImVec2 view_pos, ImVec2 view_size) {
             const float sy = p0.y + gy * zoom;
             if (sy >= view_pos.y && sy <= view_pos.y + view_size.y) dl->AddLine(ImVec2(std::max(p0.x, view_pos.x), sy), ImVec2(std::min(p1.x, view_pos.x + view_size.x), sy), gc);
         }
+    }
+    // What a Fill would send, while the Generate palette is showing: the
+    // square of picture the model gets to see, so the context around a
+    // repair can be judged before paying for it.
+    if (generate_state->frame_visible && generate_state->frame_doc == doc.get() && !generate_state->frame.empty() &&
+        doc->has_selection()) {
+        const firn::raster::Rect& f = generate_state->frame;
+        const ImVec2 a(p0.x + f.x0 * zoom, p0.y + f.y0 * zoom), b(p0.x + f.x1 * zoom, p0.y + f.y1 * zoom);
+        dl->AddRect(ImVec2(a.x - 1, a.y - 1), ImVec2(b.x + 1, b.y + 1), IM_COL32(0, 0, 0, 160), 0.0f, 0, 3.0f);
+        dl->AddRect(a, b, IM_COL32(255, 190, 60, 255), 0.0f, 0, 1.5f);
+        char label[64];
+        std::snprintf(label, sizeof label, "Fill sends %dx%d", f.x1 - f.x0, f.y1 - f.y0);
+        const ImVec2 ts = ImGui::CalcTextSize(label);
+        const ImVec2 at(a.x + 4, std::max(a.y, view_pos.y) + 3);
+        dl->AddRectFilled(ImVec2(at.x - 3, at.y - 1), ImVec2(at.x + ts.x + 3, at.y + ts.y + 1), IM_COL32(0, 0, 0, 170), 3.0f);
+        dl->AddText(at, IM_COL32(255, 190, 60, 255), label);
     }
     // Symmetry axes for the painting tools.
     if (symmetry_mode != 0) {

@@ -210,10 +210,15 @@ public:
     void execute(Document& doc) override;
     void undo(Document& doc) override;
     size_t memory_bytes() const override { return pixels_.size_bytes(); }
+    // Arrives switched off and leaves the active layer where it was: kept
+    // for reference, such as a model's whole answer beside the part of it
+    // that was used, rather than something to work on next.
+    PasteLayerCommand& hidden() { hidden_ = true; return *this; }
 private:
     std::string layer_name_;
     Image pixels_;
     bool floating_ = false;
+    bool hidden_ = false;
     std::string history_;
     size_t index_ = 0;
     int prev_active_ = -1;

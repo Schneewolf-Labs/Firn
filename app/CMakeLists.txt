@@ -50,6 +50,7 @@ add_library(firn_app OBJECT
   src/DrawingActions.cpp
   src/VectorActions.cpp
   src/GenerateBackend.cpp
+  src/OpenRouter.cpp
   src/Script.cpp
   src/Config.cpp
   src/Clipboard.cpp

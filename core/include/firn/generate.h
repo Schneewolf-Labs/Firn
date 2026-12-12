@@ -188,6 +188,25 @@ struct Window {
 // layer allows, never leaves the layer, and is sent at a multiple of 64.
 Window context_window(const Mask& region, int layer_w, int layer_h, int target, float context = 1.8f);
 
+// Choosing from the shapes a hosted model offers. Such a service does not
+// take a size in pixels: it takes an aspect ratio and a resolution class from
+// a short list it publishes per model ("1:1", "16:9"; "1K", "2K"), and
+// answers at whatever size those mean to it. These pick from that list, and
+// the answer is brought back to the size that was wanted afterwards.
+//
+// The offered aspect ratio closest to w:h, compared on a log scale so that
+// 2:1 and 1:2 are equally far from square. Entries that are not a ratio
+// ("auto") are passed over; empty when nothing usable is offered.
+std::string nearest_aspect(int w, int h, const std::vector<std::string>& offered);
+// What a resolution class means in pixels along the longer side: "512" is
+// 512, "1K" 1024, "1.5K" 1536. Zero when it cannot be read.
+int resolution_pixels(const std::string& r);
+// The smallest offered class that holds `longest` pixels, so nothing is paid
+// for that would be thrown away again; the largest when none does, but never
+// past `cap` pixels unless that is all there is. Empty when nothing is
+// offered.
+std::string resolution_for(int longest, const std::vector<std::string>& offered, int cap = 2048);
+
 // Cancels an overall shift in brightness or colour before an answer is
 // composited back.
 //

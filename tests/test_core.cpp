@@ -292,6 +292,24 @@ static void test_selection_clips_commands() {
     CHECK(doc.layer_count() == 2 && doc.layer(1).name == "Raster 1" && doc.active_layer() == 1);
     hist.undo(doc);
     CHECK(doc.layer_count() == 1 && doc.active_layer() == 0);
+
+    // A layer kept for reference arrives hidden, above the active layer,
+    // and leaves the active layer alone; one undo takes it and the edit it
+    // came with away together.
+    {
+        auto with = std::make_unique<PasteLayerCommand>("Fill: answer", Image(4, 1, {7, 7, 7, 255}));
+        with->hidden();
+        std::vector<std::unique_ptr<Command>> parts;
+        parts.push_back(std::make_unique<FillCommand>(0, Color{1, 2, 3, 255}));
+        parts.push_back(std::move(with));
+        hist.run(doc, std::make_unique<CompoundCommand>("Generative Fill", std::move(parts)));
+        CHECK(doc.layer_count() == 2 && doc.layer(1).name == "Fill: answer");
+        CHECK(!doc.layer(1).visible);
+        CHECK(doc.active_layer() == 0);
+        CHECK(doc.layer(0).pixels.get(0, 0).r == 1);
+        hist.undo(doc);
+        CHECK(doc.layer_count() == 1 && doc.active_layer() == 0 && doc.layer(0).pixels.get(0, 0).r != 1);
+    }
 }
 
 static void test_save_formats() {
@@ -3878,6 +3896,38 @@ static void test_generate_queue() {
         Image all = original;
         gen::composite_into(all, generated, Mask(), 0.0f);
         CHECK(all.get(0, 0).r == 255 && all.get(63, 47).r == 255);
+    }
+
+    // Picking from what a hosted model offers. Its lists come from the
+    // service, so they carry entries that are not ratios at all, and a
+    // ratio is only as near as its log distance: 2:1 is as far from square
+    // as 1:2.
+    {
+        const std::vector<std::string> aspects = {"auto", "1:1", "2:3", "3:2", "4:3", "16:9", "9:19.5", "21:9"};
+        CHECK(gen::nearest_aspect(1024, 1024, aspects) == "1:1");
+        CHECK(gen::nearest_aspect(4000, 3000, aspects) == "4:3");
+        CHECK(gen::nearest_aspect(1920, 1080, aspects) == "16:9");
+        CHECK(gen::nearest_aspect(1080, 2340, aspects) == "9:19.5");   // decimals in a ratio
+        CHECK(gen::nearest_aspect(3000, 2000, aspects) == "3:2");
+        CHECK(gen::nearest_aspect(100, 100, {"auto"}).empty());       // nothing usable
+        CHECK(gen::nearest_aspect(0, 100, aspects).empty());
+
+        CHECK(gen::resolution_pixels("512") == 512);
+        CHECK(gen::resolution_pixels("1K") == 1024);
+        CHECK(gen::resolution_pixels("1.5K") == 1536);
+        CHECK(gen::resolution_pixels("4K") == 4096);
+        CHECK(gen::resolution_pixels("high") == 0);
+
+        const std::vector<std::string> res = {"512", "1K", "2K", "4K"};
+        CHECK(gen::resolution_for(500, res) == "512");      // no more than is needed
+        CHECK(gen::resolution_for(1024, res) == "1K");
+        CHECK(gen::resolution_for(1100, res) == "2K");
+        // A big layer is not sent at 4K unless asked: that is several times
+        // the price for detail an edit rarely needs.
+        CHECK(gen::resolution_for(6000, res) == "2K");
+        CHECK(gen::resolution_for(6000, res, 4096) == "4K");
+        CHECK(gen::resolution_for(6000, {"4K"}) == "4K");   // all there is
+        CHECK(gen::resolution_for(800, {}).empty());
     }
 
     // The window sent for a masked edit. What this is guarding against is a

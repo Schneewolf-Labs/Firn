@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <condition_variable>
+#include <cstdlib>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -39,6 +40,61 @@ const char* conditioning_name(Conditioning c) {
         case Conditioning::Reference: return "reference";
     }
     return "";
+}
+
+namespace {
+// "16:9" as 16/9, or zero for anything that is not a ratio ("auto").
+double aspect_value(const std::string& s) {
+    const size_t colon = s.find(':');
+    if (colon == std::string::npos) return 0.0;
+    char* end = nullptr;
+    const double a = std::strtod(s.c_str(), &end);
+    if (end != s.c_str() + colon) return 0.0;
+    const double b = std::strtod(s.c_str() + colon + 1, &end);
+    if (*end != '\0' || a <= 0.0 || b <= 0.0) return 0.0;
+    return a / b;
+}
+}  // namespace
+
+std::string nearest_aspect(int w, int h, const std::vector<std::string>& offered) {
+    if (w <= 0 || h <= 0) return {};
+    const double want = std::log(static_cast<double>(w) / h);
+    std::string best;
+    double best_d = 0.0;
+    for (const std::string& s : offered) {
+        const double v = aspect_value(s);
+        if (v <= 0.0) continue;
+        const double d = std::fabs(std::log(v) - want);
+        if (best.empty() || d < best_d) { best = s; best_d = d; }
+    }
+    return best;
+}
+
+int resolution_pixels(const std::string& r) {
+    if (r.empty()) return 0;
+    char* end = nullptr;
+    const double v = std::strtod(r.c_str(), &end);
+    if (end == r.c_str() || v <= 0.0) return 0;
+    if (*end == '\0') return static_cast<int>(std::lround(v));
+    if ((*end == 'K' || *end == 'k') && end[1] == '\0') return static_cast<int>(std::lround(v * 1024.0));
+    return 0;
+}
+
+std::string resolution_for(int longest, const std::vector<std::string>& offered, int cap) {
+    std::string fit, largest, capped;
+    int fit_px = 0, largest_px = 0, capped_px = 0;
+    for (const std::string& r : offered) {
+        const int px = resolution_pixels(r);
+        if (px <= 0) continue;
+        if (px >= longest && (fit.empty() || px < fit_px)) { fit = r; fit_px = px; }
+        if (px > largest_px) { largest = r; largest_px = px; }
+        if (px <= cap && px > capped_px) { capped = r; capped_px = px; }
+    }
+    // The cap keeps a large layer from being sent at 4K, which costs several
+    // times as much for detail the edit rarely needs.
+    if (!fit.empty() && fit_px <= cap) return fit;
+    if (!capped.empty()) return capped;
+    return !fit.empty() ? fit : largest;
 }
 
 // A square window centred on the region: square because that is what these
