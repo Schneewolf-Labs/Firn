@@ -8,6 +8,7 @@
 #include <SDL_opengl.h>
 
 #include "App.h"
+#include "UiSnapshot.h"
 #include "ui/ImGuiMenuBuilder.h"
 #include "ui/PaletteState.h"
 #include "Icons.h"
@@ -25,6 +26,7 @@ static void draw_tools(App& app) {
     auto& filter = app.palette_state->tool_filter;
     ImGui::SetNextItemWidth(-1);
     if (ImGui::InputTextWithHint("##tool_search", "Search tools...", filter.InputBuf, sizeof(filter.InputBuf))) filter.Build();
+    label_last_control("Search tools");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Search names, categories, or shortcuts. Use a comma for alternatives.");
     if (filter.IsActive() && ImGui::SmallButton("Clear search")) filter.Clear();
     ImGui::BeginChild("Tool list");
@@ -37,6 +39,7 @@ static void draw_tools(App& app) {
         const float height = ImGui::CalcTextSize(label.c_str(), nullptr, false, width).y + 6.0f;
         ImGui::PushID(static_cast<int>(i));
         if (ImGui::Selectable("##tool", app.tool_index == static_cast<int>(i), 0, ImVec2(0, height))) app.select_tool(static_cast<int>(i));
+        label_last_control(t.name());
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s / %s", t.category(), label.c_str());
         const ImVec2 pos = ImGui::GetItemRectMin();
         auto* dl = ImGui::GetWindowDrawList();
@@ -280,6 +283,17 @@ static void draw_layers(App& app) {
     if (layer_button("Up")) app.layer_arrange(+1);
     if (layer_button("Down")) app.layer_arrange(-1);
     if (layer_button("Merge Down")) app.layer_merge(0);
+    bool has_vectors = false, any_expanded = false;
+    for (size_t i = 0; i < doc.layer_count(); ++i) {
+        const Layer& layer = doc.layer(i);
+        if (!layer.is_vector()) continue;
+        has_vectors = true;
+        if (layer.expanded) { any_expanded = true; break; }
+    }
+    if (has_vectors && layer_button(any_expanded ? "Collapse objects" : "Expand objects")) {
+        for (size_t i = 0; i < doc.layer_count(); ++i)
+            if (doc.layer(i).is_vector()) doc.layer(i).expanded = !any_expanded;
+    }
 
     // Toolbar actions can change both the stack and the active index.
     const int active = app.active_layer();
@@ -361,6 +375,8 @@ static void draw_layers(App& app) {
         }
         if (L.is_vector()) {
             if (ImGui::ArrowButton("##exp", L.expanded ? ImGuiDir_Down : ImGuiDir_Right)) L.expanded = !L.expanded;
+            label_last_control(((L.expanded ? "Collapse " : "Expand ") + L.name).c_str());
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%zu objects", L.objects.size());
             ImGui::SameLine();
         }
         // A clipped layer shows only where the one below it does; the marker

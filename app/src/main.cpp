@@ -250,6 +250,7 @@ int main(int argc, char** argv) {
     }
     Driver driver;
     if (const char* sock = std::getenv("FIRN_DRIVE")) { if (!driver.start(sock)) return 1; }
+    if (const char* shared = std::getenv("FIRN_SHARED_INPUT")) driver.shared_input = std::strcmp(shared, "1") == 0;
     bool first_frame = true;
     int layout_frames = 0;   // see dock_new_palette
     // What the palette pair should go back to, taken before the first frame
@@ -270,8 +271,11 @@ int main(int argc, char** argv) {
     while (!app.quit) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
-            // While scripted, the real pointer must not reach the UI.
-            if (driver.active() && (event.type == SDL_MOUSEMOTION || event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP || event.type == SDL_MOUSEWHEEL)) continue;
+            if (event.type == SDL_MOUSEMOTION || event.type == SDL_MOUSEBUTTONDOWN ||
+                event.type == SDL_MOUSEBUTTONUP || event.type == SDL_MOUSEWHEEL) {
+                if (driver.blocks_pointer()) continue;
+                driver.resume_pointer();
+            }
             if (!native_pointer::handles(event)) ImGui_ImplSDL2_ProcessEvent(&event);
             if (event.type == SDL_SYSWMEVENT) tablet::syswm(event, app.pen);
             if (event.type == SDL_QUIT) app.request_quit();
@@ -286,7 +290,7 @@ int main(int argc, char** argv) {
         }
         if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) {
             SDL_Delay(10);
-            continue;
+            if (!driver.active()) continue;  // a minimized editor must still answer its clients
         }
 
         update_pixel_density(app, window);
@@ -297,8 +301,9 @@ int main(int argc, char** argv) {
         ImGui_ImplOpenGL3_NewFrame();
         native_pointer::before_backend();
         ImGui_ImplSDL2_NewFrame();
-        native_pointer::before_frame(driver.active());
-        if (driver.active()) driver.before_frame(app, window);
+        native_pointer::before_frame(driver.blocks_pointer());
+        // Establish the dock layout before answering even the first client.
+        if (driver.active() && restore_palette == 0) driver.before_frame(app, window);
         ImGui::NewFrame();
 
         app.handle_shortcuts();
@@ -378,6 +383,7 @@ int main(int argc, char** argv) {
     app.config.jpeg_quality = app.jpeg_quality;
     app.config.save();
     if (app.canvas_tex) glDeleteTextures(1, &app.canvas_tex);
+    if (app.about_tex) glDeleteTextures(1, &app.about_tex);
     if (app.overlay_tex) glDeleteTextures(1, &app.overlay_tex);
     native_pointer::shutdown();
     ImGui_ImplOpenGL3_Shutdown();

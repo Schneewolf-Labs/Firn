@@ -25,15 +25,43 @@ void App::draw_canvas() {
     if (docs.empty()) {
         ImGui::BeginChild("Welcome", ImVec2(0, 0), false);
         const ImVec2 available = ImGui::GetContentRegionAvail();
-        const float width = std::max(1.0f, std::min(440.0f * ui_scale, available.x - 32));
-        ImGui::SetCursorPos(ImVec2(std::max(16.0f, (available.x - width) * 0.5f), std::max(24.0f, available.y * 0.16f)));
+        const float width = std::max(1.0f, std::min(370.0f * ui_scale, available.x - 32));
+        ImGui::SetCursorPos(ImVec2(std::max(16.0f, (available.x - width) * 0.5f), std::max(16.0f, available.y * 0.18f)));
         ImGui::BeginGroup();
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
-        ImGui::TextUnformatted("Start creating");
-        ImGui::TextDisabled("Create an image or open something you are working on.");
+        ensure_icon_texture();
+        if (about_tex && width >= 275 * ui_scale) {
+            ImGui::Image((ImTextureID)(intptr_t)about_tex, ImVec2(54 * ui_scale, 54 * ui_scale));
+            ImGui::SameLine(0, 12 * ui_scale);
+        }
+        ImGui::BeginGroup();
+        ImGui::SetWindowFontScale(1.7f);
+        ImGui::TextUnformatted("Firn");
+        ImGui::SetWindowFontScale(1.0f);
+        ImGui::TextWrapped("Drop an image here to open it.");
+        ImGui::EndGroup();
+        ImGui::Dummy(ImVec2(0, 10 * ui_scale));
+        auto start = [&](const char* label, const char* shortcut) {
+            const float pad = 14 * ui_scale;
+            ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0, 0.5f));
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(pad, 9 * ui_scale));
+            const bool clicked = ImGui::Button(label, ImVec2(width, 0));
+            ImGui::PopStyleVar(2);
+            const ImVec2 size = ImGui::CalcTextSize(shortcut);
+            if (width > ImGui::CalcTextSize(label).x + size.x + 3 * pad) {
+                const ImVec2 end = ImGui::GetItemRectMax();
+                ImGui::GetWindowDrawList()->AddText(ImVec2(end.x - size.x - pad, ImGui::GetItemRectMin().y + 9 * ui_scale),
+                                                   ImGui::GetColorU32(ImGuiCol_Text, 0.8f), shortcut);
+            }
+            return clicked;
+        };
+        if (start("New image", SC("Ctrl+N"))) show_new_dialog = true;
+        if (start("Open image...", SC("Ctrl+O"))) request_open();
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
+        if (start("Paste as new image", SC("Ctrl+V"))) paste_as_new_image();
+        if (start("Find a command or tool", SC("Ctrl+K"))) open_command_palette();
+        ImGui::PopStyleColor();
         ImGui::Spacing();
-        if (ImGui::Button("New image", ImVec2(width, 0))) show_new_dialog = true;
-        if (ImGui::Button("Open image...", ImVec2(width, 0))) request_open();
         if (!recover_files.empty()) {
             ImGui::Spacing();
             ImGui::TextWrapped("Unsaved work is available to recover.");

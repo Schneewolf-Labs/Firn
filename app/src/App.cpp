@@ -320,9 +320,16 @@ void App::open_document_async(const std::string& path) {
     status = "Opening " + path + "...";
 }
 
-bool App::save_document(const std::string& path) {
+bool App::prepare_save(const std::string& path, bool copy) {
     if (!doc) return false;
-    set_selection_edit(false);
+    if (copy && !doc_path.empty()) {
+        std::error_code ec;
+        if (doc_path == path || std::filesystem::equivalent(doc_path, path, ec)) {
+            fail("Choose a different path for the copy.");
+            return false;
+        }
+    }
+    if (!copy) set_selection_edit(false);
     // JPEG: ask for the quality first; the dialog calls back with the path.
     {
         const auto dot = path.rfind('.');
@@ -330,24 +337,34 @@ bool App::save_document(const std::string& path) {
         for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         if ((ext == "jpg" || ext == "jpeg" || ext == "webp") && pending_jpeg_path != path) {
             pending_jpeg_path = path;
+            pending_jpeg_copy = copy;
             show_jpeg_dialog = true;
             return false;
         }
         pending_jpeg_path.clear();
     }
+    return true;
+}
+
+bool App::save_document(const std::string& path, bool copy, int quality) {
+    if (!prepare_save(path, copy)) return false;
     std::string err;
-    if (!io::save_document(*doc, path, &err, jpeg_quality)) {
+    if (!io::save_document(*doc, path, &err, quality ? quality : jpeg_quality)) {
         fail("Save failed: " + err);
         return false;
     }
-    after_saved(path);
+    after_saved(path, copy);
     return true;
 }
 
 // Everything that happens once the bytes are on disk. Shared with the
 // background save, which does the writing on a worker and then calls this
 // on the main thread.
-void App::after_saved(const std::string& path) {
+void App::after_saved(const std::string& path, bool copy) {
+    if (copy) {
+        say("Saved a copy to " + path);
+        return;
+    }
     doc_path = path;
     { const auto slash = path.find_last_of("/\\"); doc_title = slash == std::string::npos ? path : path.substr(slash + 1); }
     // A format that cannot hold what the document holds has not really saved
@@ -390,24 +407,14 @@ void App::after_saved(const std::string& path) {
     }
 }
 
-void App::save_document_async(const std::string& path) {
+void App::save_document_async(const std::string& path, bool copy) {
     if (!doc) return;
     if (job) { status = job->name + " is still running."; return; }
-    set_selection_edit(false);
-    {
-        const auto dot = path.rfind('.');
-        std::string ext = dot == std::string::npos ? "" : path.substr(dot + 1);
-        for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if ((ext == "jpg" || ext == "jpeg" || ext == "webp") && pending_jpeg_path != path) {
-            pending_jpeg_path = path;
-            show_jpeg_dialog = true;
-            return;
-        }
-        pending_jpeg_path.clear();
-    }
+    if (!prepare_save(path, copy)) return;
     job = std::make_unique<BackgroundJob>();
     job->kind = BackgroundJob::Kind::Save;
-    job->name = "Saving";
+    job->save_copy = copy;
+    job->name = copy ? "Saving a Copy" : "Saving";
     job->path = path;
     job->cancellable = false;   // a half-written file helps nobody
     BackgroundJob* j = job.get();
@@ -440,6 +447,14 @@ void App::request_save_as() {
         suggested += layered ? ".ora" : ".png";
     }
     file_dialog.open(FileDialog::Mode::Save, "Save As", io::save_extensions(), suggested);
+}
+
+void App::request_save_copy() {
+    if (!doc) return;
+    file_op = PendingFileOp::SaveCopy;
+    const std::filesystem::path base = doc_path.empty() ? "untitled" : doc_path;
+    const auto suggested = base.parent_path() / (base.stem().string() + "-copy.png");
+    file_dialog.open(FileDialog::Mode::Save, "Save a Copy", io::save_extensions(), suggested.string());
 }
 
 void App::save() {
@@ -1046,7 +1061,7 @@ void App::draw_background_job() {
 
     const bool finished = job->done.get();
     if (job->kind == BackgroundJob::Kind::Save) {
-        if (finished) after_saved(job->path);
+        if (finished) after_saved(job->path, job->save_copy);
         else fail("Save failed: " + (job->error.empty() ? std::string("unknown error") : job->error));
     } else if (job->kind == BackgroundJob::Kind::Open) {
         if (!finished) {

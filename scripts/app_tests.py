@@ -334,6 +334,12 @@ def test_api_surface(f):
 def test_image_geometry(f):
     section("image geometry")
     f.do("file.new", width=100, height=60, color="#112233")
+    f.do("image.resize", width=50)
+    check(f.image()["height"] == 30, "a width alone preserves the aspect ratio")
+    f.do("edit.undo")
+    f.do("image.resize", height=90)
+    check(f.image()["width"] == 150, "a height alone preserves the aspect ratio")
+    f.do("edit.undo")
     f.do("image.resize", width=200, height=120, filter="lanczos")
     check((f.image()["width"], f.image()["height"]) == (200, 120), "the image can be resized")
     f.do("edit.undo")
@@ -553,6 +559,17 @@ def test_drawing_api(f):
     answer=json.loads(f.do("draw.ellipse",x=65,y=65,width=40,height=40,fill="#8844ff",target="vector"))
     check(answer["target"]=="vector" and answer["object"]==0,"vector draw returns its layer and object index")
     check(f.layers()[-1]["type"]=="vector","vector target stays editable")
+    f.do("draw.rectangle", x=74, y=72, width=15, height=13, fill="#10203080", target="vector")
+    preview = os.path.join(OUT, "append.png")
+    f.do("file.save_copy", path=preview)
+    pixels = open(preview, "rb").read()
+    f.do("edit.undo")
+    check(f.layers()[-1]["objects"] == 1, "undo removes only the appended vector object")
+    f.do("edit.redo")
+    f.do("file.save_copy", path=preview)
+    check(open(preview, "rb").read() == pixels and f.layers()[-1]["objects"] == 2,
+          "incremental vector drawing matches a full replay with translucent overlap")
+    f.do("edit.undo")
     ora=os.path.join(OUT,"drawing.ora")
     f.do("file.save_as",path=ora);f.do("file.close");f.do("file.open",path=ora)
     check(f.layers()[-1]["type"]=="vector" and pixel(85,85)==(136,68,255),"vector shapes survive an OpenRaster round trip")
@@ -769,11 +786,15 @@ def test_crop_and_text_gestures(f):
     f.step("tool:Text", "set:create_as_vector:1")
     f.send("click_img 30 60")
     f.send("type Hello")
-    f.send("key Enter")
+    check(f.state().get("dialog") == "Text Entry" and f.refused("file.close"),
+          "a script cannot close a document behind its text preview")
+    f.send("key Enter ctrl")
+    check(not f.state()["popup"] and f.image()["last"] == "Text", "Ctrl+Enter commits text and closes the dialog")
     objs = json.loads(f.do("object.list"))["objects"]
     check(len(objs) == 1 and objs[0]["kind"] == "text", "the text tool makes a text object")
     f.send("click_img 60 40")                  # on the text itself
-    f.send("key Enter")
+    f.send("key Enter ctrl")
+    check(not f.state()["popup"], "applying an edit closes Text Entry")
     check(len(json.loads(f.do("object.list"))["objects"]) == 1,
           "clicking text already there edits it instead of stacking another")
     f.do("file.close")
@@ -804,6 +825,16 @@ def test_new_image(f):
     f.do("file.new", width=120, height=90, color="#204080")
     check(f.image()["layers"][0]["name"] == "Background", "an opaque image still starts with a Background")
     f.do("file.close")
+
+
+def test_welcome_search(f):
+    section("welcome search")
+    check(not f.state()["documents"], "a fresh workspace has no images")
+    f.send("key k ctrl")
+    f.send("type Paint Brush")
+    f.send("key Enter")
+    check(f.state()["tool"] == "Paint Brush" and not f.state()["popup"], "command search selects tools before opening an image")
+    f.do("tool.select", name="Pan")
 
 
 def test_command_palette(f):
@@ -920,6 +951,18 @@ def test_saving_honesty(f):
     for ext in ("ora", "pspimage"):
         f.do("file.save_as", path=out("keeps." + ext))
         check(not f.image()["modified"], "saving to ." + ext + " does count as saved")
+    original = f.image()
+    f.do("file.save_copy", path=out("copy.png"))
+    check(png_size(out("copy.png")) == (40,30) and f.image() == original,
+          "a flat copy preserves the project path, clean state and layer stack")
+    f.do("layer.new")
+    dirty = f.image()
+    f.do("file.save_copy", path=out("copy.jpg"), quality=75)
+    check(os.path.exists(out("copy.jpg")) and not f.state()["popup"] and f.image() == dirty,
+          "a JPEG copy keeps the unsaved changes and needs no dialog")
+    check(f.refused("file.save_copy", path=dirty["path"]) and
+          f.refused("file.save_copy", path=out("invalid.jpg"), quality=101) and f.image() == dirty,
+          "a copy requires a different destination and valid quality")
     f.do("file.close")
     # One flat layer to a flat format is a real save, not a lossy one.
     f.do("file.new", width=40, height=30, color="#224466")
@@ -1127,7 +1170,7 @@ def main():
         sock.sendall(b"wait 30\n")
         drive.recv_line(sock)
         f = Firn(sock)
-        for case in (test_ui_scaling, test_api_surface, test_documents, test_view, test_layers, test_selection,
+        for case in (test_welcome_search, test_ui_scaling, test_api_surface, test_documents, test_view, test_layers, test_selection,
                      test_painting_and_materials, test_edit_actions, test_tools_and_history, test_image_geometry, test_clipping_masks, test_background_work, test_lock_transparency, test_pass_through_groups, test_blend_ranges, test_metadata, test_drawing_api, test_node_editing, test_generate_action, test_right_button_selection, test_crop_and_text_gestures, test_new_image, test_command_palette, test_adjust_preview_view, test_effects_off_the_ui_thread, test_interaction_polish, test_saving_honesty, test_interchange_formats, test_tube_export, test_atomic_batches, test_discovery_v2):
             case(f)
         sock.sendall(b"quit\n")

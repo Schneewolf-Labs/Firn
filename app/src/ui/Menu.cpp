@@ -6,6 +6,7 @@
 #include <memory>
 
 #include "App.h"
+#include "UiSnapshot.h"
 #include "GenerateBackend.h"
 #include "OpenRouter.h"
 #include "ui/MenuBuilder.h"
@@ -159,6 +160,7 @@ void App::draw_menu(MenuBuilder& m) {
         m.separator();
         m.item("Save", "Ctrl+S", has_doc, [=, this] { save(); });
         m.item("Save As...", "Ctrl+Shift+S", has_doc, [=, this] { request_save_as(); });
+        m.item("Save a Copy...", nullptr, has_doc, [this] { request_save_copy(); });
         m.item("Revert", nullptr, has_doc && !doc_path.empty(), [=, this] { if (modified()) show_revert_prompt = true; else revert(); });
         if (m.begin_menu("Export", has_doc)) {
             m.item("Picture Tube...", nullptr, true, [=, this] { menu_state->tube_export_ready = false; show_tube_export_dialog = true; });
@@ -252,12 +254,12 @@ void App::draw_menu(MenuBuilder& m) {
             m.item("256 Colors...", nullptr, true, [=, this] { depth_colors = 256; show_depth_dialog = true; });
             m.item("32K Colors", nullptr, true, [=, this] { image_decrease_depth(32, false); });
             m.item("64K Colors", nullptr, true, [=, this] { image_decrease_depth(64, false); });
-            m.item("8 Bits per Channel", nullptr, doc->bit_depth() == 16, [=, this] { run(std::make_unique<StateEditCommand>("Decrease to 8 Bits per Channel", [](Document& d) { d.set_bit_depth(8); })); });
+            m.item("8 Bits per Channel", nullptr, has_doc && doc->bit_depth() == 16, [=, this] { run(std::make_unique<StateEditCommand>("Decrease to 8 Bits per Channel", [](Document& d) { d.set_bit_depth(8); })); });
             m.end_menu();
         }
         if (m.begin_menu("Increase Color Depth", has_doc)) {
             m.text("Images are 16 million colors; 16 bits per channel is optional.");
-            m.item("16 Bits per Channel", nullptr, doc->bit_depth() == 8, [=, this] { run(std::make_unique<StateEditCommand>("Increase to 16 Bits per Channel", [](Document& d) { d.set_bit_depth(16); })); });
+            m.item("16 Bits per Channel", nullptr, has_doc && doc->bit_depth() == 8, [=, this] { run(std::make_unique<StateEditCommand>("Increase to 16 Bits per Channel", [](Document& d) { d.set_bit_depth(16); })); });
             m.end_menu();
         }
         if (m.begin_menu("Palette", has_layer)) {
@@ -281,7 +283,7 @@ void App::draw_menu(MenuBuilder& m) {
         m.separator();
         if (m.begin_menu("Color Management", has_doc)) {
             const icc::Profile prof = document_profile();
-            const std::string profile_text = std::string("Profile: ") + (doc->icc().empty() ? "(untagged, treated as sRGB)" : prof.description.empty() ? "(unnamed)" : prof.description.c_str());
+            const std::string profile_text = std::string("Profile: ") + (!has_doc || doc->icc().empty() ? "(untagged, treated as sRGB)" : prof.description.empty() ? "(unnamed)" : prof.description.c_str());
             m.text(profile_text.c_str());
             m.item("Color Managed Display", nullptr, true, [=, this] {
                 color_managed_display = !color_managed_display;
@@ -302,7 +304,7 @@ void App::draw_menu(MenuBuilder& m) {
                 m.item("ProPhoto RGB", nullptr, true, [=, this] { convert_to_profile(icc::prophoto_rgb(), icc::encode(icc::prophoto_rgb(), "ProPhoto RGB"), "Convert to ProPhoto RGB"); });
                 m.end_menu();
             }
-            m.item("Remove Profile", nullptr, !doc->icc().empty(), [=, this] { assign_profile({}, "Remove Profile"); });
+            m.item("Remove Profile", nullptr, has_doc && !doc->icc().empty(), [=, this] { assign_profile({}, "Remove Profile"); });
             m.end_menu();
         }
         m.item("Count Colors Used", nullptr, has_doc, [=, this] { image_count_colors(); });
@@ -525,7 +527,7 @@ void App::draw_menu(MenuBuilder& m) {
             m.end_menu();
         }
         if (m.begin_menu("Arrange", nsel > 0)) {
-            const int n = static_cast<int>(doc->layer(layer).objects.size()) + 1;
+            const int n = on_vector ? static_cast<int>(doc->layer(layer).objects.size()) + 1 : 0;
             m.item("Bring to Top", nullptr, true, [this, n] { object_arrange(n); });
             m.item("Move Up", nullptr, true, [=, this] { object_arrange(1); });
             m.item("Move Down", nullptr, true, [=, this] { object_arrange(-1); });
@@ -698,6 +700,7 @@ void App::draw_dialogs() {
     if (file_dialog.draw()) {
         if (file_op == PendingFileOp::Open) open_document_async(file_dialog.path());
         else if (file_op == PendingFileOp::SaveAs) save_document_async(file_dialog.path());
+        else if (file_op == PendingFileOp::SaveCopy) save_document_async(file_dialog.path(), true);
         else if (file_op == PendingFileOp::LoadSelection) load_selection(file_dialog.path());
         else if (file_op == PendingFileOp::SaveSelection) save_selection(file_dialog.path());
         else if (file_op == PendingFileOp::LoadPalette) load_palette(file_dialog.path());
@@ -980,7 +983,7 @@ void App::draw_dialogs() {
         if (ImGui::Button("Save") || ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) {
             const std::string p = pending_jpeg_path;
             ImGui::CloseCurrentPopup();
-            save_document_async(p);
+            save_document_async(p, pending_jpeg_copy);
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) { pending_jpeg_path.clear(); ImGui::CloseCurrentPopup(); }
@@ -1098,6 +1101,7 @@ void App::draw_dialogs() {
             }
         }
 
+        label_last_control("Presets");
         ImGui::SeparatorText("Image dimensions");
         const char* fmt = ms.new_units == 0 ? "%.0f" : "%.2f";
         ImGui::SetNextItemWidth(120);
@@ -1114,6 +1118,7 @@ void App::draw_dialogs() {
                 ms.new_dim_w = ms.new_dim_w * from / to;
                 ms.new_dim_h = ms.new_dim_h * from / to;
             }
+            label_last_control("Units");
         }
         ImGui::SetNextItemWidth(120);
         if (ImGui::InputFloat("Height", &ms.new_dim_h, 0, 0, fmt)) ms.new_preset = 0;
@@ -1125,6 +1130,7 @@ void App::draw_dialogs() {
         ImGui::SameLine();
         ImGui::SetNextItemWidth(130);
         ImGui::Combo("##resunits", &ms.new_res_units, "Pixels/inch\0Pixels/cm\0");
+        label_last_control("Resolution units");
         ms.new_resolution = std::clamp(ms.new_resolution, 1.0f, 10000.0f);
         ms.new_dim_w = std::max(ms.new_dim_w, 0.01f);
         ms.new_dim_h = std::max(ms.new_dim_h, 0.01f);
@@ -1139,6 +1145,7 @@ void App::draw_dialogs() {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("A vector layer above the background, ready to draw shapes on.");
         ImGui::SetNextItemWidth(190);
         ImGui::Combo("Depth", &ms.new_depth, "8 bits a channel\0" "16 bits a channel\0");
+        label_last_control("Depth");
         ImGui::Checkbox("Transparent", &ms.new_transparent);
         if (!ms.new_transparent) {
             ImGui::SameLine();
@@ -1269,6 +1276,7 @@ void App::draw_dialogs() {
         }
         ImGui::SetNextItemWidth(160);
         ImGui::Combo("Resample", &menu_state->resize_filter, "Pixel resize\0Bilinear\0Bicubic\0Edge directed\0Smart size\0Lanczos\0Mitchell\0");
+        label_last_control("Resample");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Smart size picks for you: Lanczos when reducing or enlarging a little, edge directed past a doubling. Edge directed follows edges instead of averaging across them, which keeps diagonals and curves clean, and is slower. Lanczos is the sharpest for photographs and can ring on hard edges; Mitchell is soft and never rings.");
         ImGui::Text("%d x %d  ->  %d x %d", doc ? doc->width() : 0, doc ? doc->height() : 0, resize_w, resize_h);
         if (ImGui::Button("OK") || enter()) {

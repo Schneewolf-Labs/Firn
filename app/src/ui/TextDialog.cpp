@@ -7,6 +7,8 @@
 #include "firn/raster.h"
 
 #include "App.h"
+#include "UiSnapshot.h"
+#include "ui/Shortcut.h"
 #include "ui/TextDialogState.h"
 #include "firn/commands.h"
 #include "firn/vector.h"
@@ -165,6 +167,7 @@ void App::draw_text_dialog() {
     ImGui::SetNextItemWidth(320);
     if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
     changed |= ImGui::InputTextMultiline("##text", text_dialog_state->text_buf, sizeof(text_dialog_state->text_buf), ImVec2(320, 80));
+    label_last_control("Text");
     ImGui::SetNextItemWidth(320);
     const std::string current = fonts.empty() ? "" : fonts[font_index].family + "  " + fonts[font_index].style;
     if (ImGui::BeginCombo("Font", current.c_str())) {
@@ -202,9 +205,14 @@ void App::draw_text_dialog() {
     if (changed) render_preview(*this);
 
     ImGui::Separator();
-    const bool ok = ImGui::Button("OK", ImVec2(80, 0));
+    const auto& io = ImGui::GetIO();
+    const bool apply = (io.KeyCtrl || (io.ConfigMacOSXBehaviors && io.KeySuper)) &&
+                       (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false));
+    const bool ok = ImGui::Button("OK", ImVec2(80, 0)) || apply;
     ImGui::SameLine();
     const bool cancel = ImGui::Button("Cancel", ImVec2(80, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", SC("Ctrl+Enter to apply"));
     if ((ok || cancel) && text_dialog_state->text_vec_layer >= 0) {
         if (doc && text_dialog_state->text_vec_layer < static_cast<int>(doc->layer_count())) {
             if (ok && text_dialog_state->text_buf[0]) objects_changed(text_edit_object >= 0 ? "Edit Text" : "Text", text_vec_before);

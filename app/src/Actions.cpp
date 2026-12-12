@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cmath>
+#include <limits>
 
 #include "App.h"
 #include "InheritedCommands.h"
@@ -18,12 +19,6 @@ using firn::json::Value;
 namespace {
 
 std::string ok_json() { return "{\"ok\":true}"; }
-std::string ok_json(const std::string& key, const std::string& value) {
-    Value v = Value::object();
-    v.set("ok", Value::boolean(true));
-    v.set(key, Value::string(value));
-    return firn::json::dump(v);
-}
 std::string fail(bool* ok, const std::string& why) { *ok = false; return why; }
 
 // Common guards, so every handler reports the same way.
@@ -43,6 +38,16 @@ bool need_selection(App& app, bool* ok, std::string& err) {
     if (app.doc->has_selection() && app.doc->selection().any()) return true;
     err = fail(ok, "nothing is selected");
     return false;
+}
+
+// Menu saves ask before encoding a JPEG/WebP. A script uses its explicit
+// quality or the last setting and must never strand the next call in a modal.
+std::string save_to(App& app, const std::string& path, bool* ok, bool copy = false, int quality = 0) {
+    app.pending_jpeg_path = path;
+    const bool saved = app.save_document(path, copy, quality);
+    app.show_jpeg_dialog = false;
+    app.pending_jpeg_path.clear();
+    return saved ? ok_json() : fail(ok, app.status);
 }
 
 int num(const Value& p, const char* key, int def) { return static_cast<int>(p.get(key).as_number(def)); }
@@ -101,15 +106,25 @@ std::vector<Action> build() {
         [](App& app, const Value& p, bool* ok) {
             const std::string path = str(p, "path");
             if (path.empty()) return fail(ok, "file.open needs a path");
-            if (!app.open_document(path)) return fail(ok, "could not open " + path);
+            if (!app.open_document(path)) return fail(ok, app.status);
             return ok_json();
+        });
+    add("file.activate", "Switch to an open document by its session ID from state",
+        {{"id", "integer", "Document ID from open_documents, stable until closed", true, nullptr, nullptr, R"({"minimum":1})"}},
+        [](App& app, const Value& p, bool* ok) {
+            for (size_t i = 0; i < app.docs.size(); ++i) {
+                if (app.docs[i].uid != p.get("id").num) continue;
+                app.activate_document(static_cast<int>(i));
+                return ok_json();
+            }
+            return fail(ok, "no open document with that ID, check state");
         });
     add("file.save", "Save the image where it came from", {},
         [](App& app, const Value&, bool* ok) {
             std::string e;
             if (!need_doc(app, ok, e)) return e;
             if (app.doc_path.empty()) return fail(ok, "this image has no path yet; use file.save_as");
-            return app.save_document(app.doc_path) ? ok_json() : fail(ok, app.status);
+            return save_to(app, app.doc_path, ok);
         });
     add("file.save_as", "Save the image to a path, format taken from the extension",
         {{"path", "string", "where to write it", true},
@@ -122,11 +137,15 @@ std::vector<Action> build() {
             // Saving a JPEG from the menu asks for the quality; a script says
             // it up front, or accepts the one already set, and is never asked.
             if (p.find("quality")) app.jpeg_quality = std::clamp(num(p, "quality", app.jpeg_quality), 1, 100);
-            app.pending_jpeg_path = path;
-            const bool saved = app.save_document(path);
-            app.show_jpeg_dialog = false;
-            app.pending_jpeg_path.clear();
-            return saved ? ok_json() : fail(ok, app.status);
+            return save_to(app, path, ok);
+        });
+    add("file.save_copy", "Write a separate copy without changing the working file, undo history or modified state",
+        {{"path", "string", "Destination with a format extension, distinct from the current file", true, nullptr, nullptr, R"({"minLength":1})"},
+         {"quality", "integer", "JPEG or WebP quality for this copy only", false, nullptr, "the last quality used", R"({"minimum":1,"maximum":100})"}},
+        [](App& app, const Value& p, bool* ok) {
+            std::string e;
+            if (!need_doc(app, ok, e)) return e;
+            return save_to(app, str(p, "path"), ok, true, num(p, "quality", 0));
         });
     add("file.export_tube", "Write the image as a picture tube sheet",
         {{"path", "string", "where to write the .psptube", true},
@@ -236,13 +255,23 @@ std::vector<Action> build() {
             app.rotate(fnum(p, "degrees", 90.0f));
             return ok_json();
         });
-    add("image.resize", "Resize the image", {{"width", "number", "pixels"}, {"height", "number", "pixels"}, {"filter", "string", "how to resample", false, "smart,lanczos,mitchell,bicubic,bilinear,nearest,edge_directed", "smart"}},
+    add("image.resize", "Resize the image, preserving proportions when only one dimension is given",
+        {{"width", "integer", "Width in pixels", false, nullptr, nullptr, R"({"minimum":1})"},
+         {"height", "integer", "Height in pixels", false, nullptr, nullptr, R"({"minimum":1})"},
+         {"filter", "string", "how to resample", false, "smart,lanczos,mitchell,bicubic,bilinear,nearest,edge_directed", "smart"}},
         [](App& app, const Value& p, bool* ok) {
             std::string e;
             if (!need_doc(app, ok, e)) return e;
-            const int w = num(p, "width", app.doc->width()), h = num(p, "height", app.doc->height());
-            if (w < 1 || h < 1) return fail(ok, "image.resize needs a positive width and height");
-            app.run(std::make_unique<firn::ResizeCommand>(w, h, filter_by_name(str(p, "filter", "smart"))));
+            if (!p.find("width") && !p.find("height")) return fail(ok, "image.resize needs width or height");
+            const double aspect = static_cast<double>(app.doc->width()) / app.doc->height();
+            double w = p.get("width").num, h = p.get("height").num;
+            if (!p.find("width")) w = std::max(1.0, std::round(h * aspect));
+            if (!p.find("height")) h = std::max(1.0, std::round(w / aspect));
+            if (w * h > std::numeric_limits<int>::max()) return fail(ok, "image.resize exceeds the pixel index range");
+            if (w == app.doc->width() && h == app.doc->height()) return ok_json();
+            app.tool().cancel(app);
+            app.run(std::make_unique<firn::ResizeCommand>(static_cast<int>(w), static_cast<int>(h), filter_by_name(str(p, "filter", "smart"))));
+            app.fit_requested = true;
             return ok_json();
         });
     add("image.crop_to_selection", "Crop to the selection", {},
@@ -559,12 +588,21 @@ std::vector<Action> build() {
         });
 
     // --- the program itself ---
-    add("app.screenshot", "Write what the window is showing to a PNG", {{"path", "string", "file to write", true}},
-        [](App&, const Value& p, bool* ok) {
-            const std::string path = str(p, "path");
-            if (path.empty()) return fail(ok, "app.screenshot needs a path");
-            return ok_json("pending", path);   // the driver performs it after the next render
-        });
+    // These actions need a render or a sequence of input frames. Drive.cpp
+    // validates the same schemas before queuing them on the driver.
+    auto driver_only = [](App&, const Value&, bool* ok) { return fail(ok, "this action requires the window driver"); };
+    add("app.screenshot", "Write what the window is showing to a PNG",
+        {{"path", "string", "file to write", true, nullptr, nullptr, R"({"minLength":1})"}}, driver_only);
+    add("app.ui", "List visible labeled controls with window, enabled state and logical bounds [left, top, right, bottom]",
+        {{"query", "string", "Optional case-insensitive substring of the label"}}, driver_only);
+    add("app.click", "Click one visible enabled control by exact label from app.ui",
+        {{"label", "string", "Exact control label", true, nullptr, nullptr, R"({"minLength":1})"},
+         {"window", "string", "Exact window name to disambiguate the control"}}, driver_only);
+    add("app.key", "Press a key with optional modifiers",
+        {{"key", "string", "Key name such as K, Enter, DownArrow or Escape", true},
+         {"ctrl", "bool", "Control (Command on macOS)"}, {"shift", "bool", "Shift"}, {"alt", "bool", "Alt"}}, driver_only);
+    add("app.type", "Type UTF-8 text into the focused input",
+        {{"text", "string", "Text to insert", true, nullptr, nullptr, R"({"minLength":1})"}}, driver_only);
     add("app.describe", "Describe all actions or one named action", {{"name", "string", "Optional exact action name"}},
         [](App& app, const Value& p, bool* ok) {
             const auto name = str(p, "name");

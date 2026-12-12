@@ -61,6 +61,25 @@
       "batch_safe": false,
       "input_schema": {
         "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Document ID from open_documents, stable until closed",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "file.activate",
+      "summary": "Switch to an open document by its session ID from state"
+    },
+    {
+      "batch_safe": false,
+      "input_schema": {
+        "additionalProperties": false,
         "properties": {},
         "required": [],
         "type": "object"
@@ -90,6 +109,32 @@
       },
       "name": "file.save_as",
       "summary": "Save the image to a path, format taken from the extension"
+    },
+    {
+      "batch_safe": false,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "Destination with a format extension, distinct from the current file",
+            "minLength": 1,
+            "type": "string"
+          },
+          "quality": {
+            "description": "JPEG or WebP quality for this copy only",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer",
+            "x-default-description": "the last quality used"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "name": "file.save_copy",
+      "summary": "Write a separate copy without changing the working file, undo history or modified state"
     },
     {
       "batch_safe": false,
@@ -423,19 +468,21 @@
             "type": "string"
           },
           "height": {
-            "description": "pixels",
-            "type": "number"
+            "description": "Height in pixels",
+            "minimum": 1,
+            "type": "integer"
           },
           "width": {
-            "description": "pixels",
-            "type": "number"
+            "description": "Width in pixels",
+            "minimum": 1,
+            "type": "integer"
           }
         },
         "required": [],
         "type": "object"
       },
       "name": "image.resize",
-      "summary": "Resize the image"
+      "summary": "Resize the image, preserving proportions when only one dimension is given"
     },
     {
       "batch_safe": false,
@@ -1046,6 +1093,7 @@
         "properties": {
           "path": {
             "description": "file to write",
+            "minLength": 1,
             "type": "string"
           }
         },
@@ -1056,6 +1104,94 @@
       },
       "name": "app.screenshot",
       "summary": "Write what the window is showing to a PNG"
+    },
+    {
+      "batch_safe": false,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "description": "Optional case-insensitive substring of the label",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "app.ui",
+      "summary": "List visible labeled controls with window, enabled state and logical bounds [left, top, right, bottom]"
+    },
+    {
+      "batch_safe": false,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "description": "Exact control label",
+            "minLength": 1,
+            "type": "string"
+          },
+          "window": {
+            "description": "Exact window name to disambiguate the control",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "type": "object"
+      },
+      "name": "app.click",
+      "summary": "Click one visible enabled control by exact label from app.ui"
+    },
+    {
+      "batch_safe": false,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "alt": {
+            "description": "Alt",
+            "type": "boolean"
+          },
+          "ctrl": {
+            "description": "Control (Command on macOS)",
+            "type": "boolean"
+          },
+          "key": {
+            "description": "Key name such as K, Enter, DownArrow or Escape",
+            "type": "string"
+          },
+          "shift": {
+            "description": "Shift",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "type": "object"
+      },
+      "name": "app.key",
+      "summary": "Press a key with optional modifiers"
+    },
+    {
+      "batch_safe": false,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "description": "Text to insert",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "name": "app.type",
+      "summary": "Type UTF-8 text into the focused input"
     },
     {
       "batch_safe": false,

@@ -45,6 +45,7 @@ add_library(firn_app OBJECT
   src/App.cpp
   src/Vectors.cpp
   src/Drive.cpp
+  src/UiSnapshot.cpp
   src/Actions.cpp
   src/ActionSchema.cpp
   src/DrawingActions.cpp

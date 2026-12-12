@@ -3,7 +3,9 @@
 #include <cstdio>
 
 #include "App.h"
+#include "UiSnapshot.h"
 #include "MaterialDialog.h"
+#include "ui/Shortcut.h"
 #include "imgui.h"
 
 void App::draw_toolbar() {
@@ -21,7 +23,7 @@ void App::draw_toolbar() {
         ImGui::BeginDisabled(!enabled);
         const bool hit = ImGui::SmallButton(label);
         ImGui::EndDisabled();
-        if (tip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", tip);
+        if (tip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", SC(tip));
         ImGui::SameLine();
         return hit;
     };
@@ -42,6 +44,13 @@ void App::draw_toolbar() {
     material_box(*this, true, ImVec2(mb, mb));
     ImGui::SameLine();
     material_box(*this, false, ImVec2(mb, mb));
+    const std::string search = SC("Find command or tool    Ctrl+K");
+    const float search_width = ImGui::CalcTextSize(search.c_str()).x + ImGui::GetStyle().FramePadding.x * 2;
+    if (ImGui::GetItemRectMax().x + search_width + 20 < vp->WorkPos.x + vp->WorkSize.x) {
+        ImGui::SameLine(vp->WorkSize.x - search_width - 8);
+        if (ImGui::Button(search.c_str())) open_command_palette();
+        label_last_control("Find command or tool");
+    }
     ImGui::End();
     ImGui::PopStyleVar(4);
 }

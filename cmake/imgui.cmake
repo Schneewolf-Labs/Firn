@@ -24,6 +24,9 @@ target_include_directories(imgui PUBLIC
   ${imgui_SOURCE_DIR}/backends
 )
 target_link_libraries(imgui PUBLIC SDL2::SDL2 OpenGL::GL)
+# Let the driver inspect labels and bounds on request. Firn supplies the
+# callbacks in UiSnapshot.cpp. No external test engine is linked.
+target_compile_definitions(imgui PUBLIC IMGUI_ENABLE_TEST_ENGINE)
 # Silence third-party warnings.
 if(MSVC)
   target_compile_options(imgui PRIVATE /w)

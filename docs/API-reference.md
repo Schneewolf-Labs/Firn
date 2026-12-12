@@ -12,9 +12,20 @@ machine-readable JSON Schema, one schema per action.
 Replies are JSON. Success is `{"ok":true}` and whatever the action returns;
 a refusal comes back as a message and a non-zero exit from `firn-cli`.
 
-72 actions and 165 inherited command names.
+78 actions and 165 inherited command names.
 
 ## Documents
+
+### `file.activate`
+
+Switch to an open document by its session ID from state.
+
+Batch-safe: no.
+
+| parameter | type | required | default | meaning |
+|---|---|---|---|---|
+| `id` | integer | yes |  | Document ID from open_documents, stable until closed |
+
 
 ### `file.close`
 
@@ -96,6 +107,18 @@ Batch-safe: no.
 |---|---|---|---|---|
 | `path` | string | yes |  | where to write it |
 | `quality` | number | no | the last quality used | JPEG and WebP quality, 1 to 100; 100 is lossless WebP |
+
+
+### `file.save_copy`
+
+Write a separate copy without changing the working file, undo history or modified state.
+
+Batch-safe: no.
+
+| parameter | type | required | default | meaning |
+|---|---|---|---|---|
+| `path` | string | yes |  | Destination with a format extension, distinct from the current file |
+| `quality` | integer | no | the last quality used | JPEG or WebP quality for this copy only |
 
 
 ## Editing
@@ -293,14 +316,14 @@ Takes no parameters.
 
 ### `image.resize`
 
-Resize the image.
+Resize the image, preserving proportions when only one dimension is given.
 
 Batch-safe: no.
 
 | parameter | type | required | default | meaning |
 |---|---|---|---|---|
-| `width` | number | no |  | pixels |
-| `height` | number | no |  | pixels |
+| `width` | integer | no |  | Width in pixels |
+| `height` | integer | no |  | Height in pixels |
 | `filter` | string (smart, lanczos, mitchell, bicubic, bilinear, nearest, edge_directed) | no | `"smart"` | how to resample |
 
 
@@ -1096,6 +1119,18 @@ Full parameter schema:
 }
 ```
 
+### `app.click`
+
+Click one visible enabled control by exact label from app.ui.
+
+Batch-safe: no.
+
+| parameter | type | required | default | meaning |
+|---|---|---|---|---|
+| `label` | string | yes |  | Exact control label |
+| `window` | string | no |  | Exact window name to disambiguate the control |
+
+
 ### `app.describe`
 
 Describe all actions or one named action.
@@ -1107,6 +1142,20 @@ Batch-safe: no.
 | `name` | string | no |  | Optional exact action name |
 
 
+### `app.key`
+
+Press a key with optional modifiers.
+
+Batch-safe: no.
+
+| parameter | type | required | default | meaning |
+|---|---|---|---|---|
+| `key` | string | yes |  | Key name such as K, Enter, DownArrow or Escape |
+| `ctrl` | boolean | no |  | Control (Command on macOS) |
+| `shift` | boolean | no |  | Shift |
+| `alt` | boolean | no |  | Alt |
+
+
 ### `app.screenshot`
 
 Write what the window is showing to a PNG.
@@ -1116,6 +1165,28 @@ Batch-safe: no.
 | parameter | type | required | default | meaning |
 |---|---|---|---|---|
 | `path` | string | yes |  | file to write |
+
+
+### `app.type`
+
+Type UTF-8 text into the focused input.
+
+Batch-safe: no.
+
+| parameter | type | required | default | meaning |
+|---|---|---|---|---|
+| `text` | string | yes |  | Text to insert |
+
+
+### `app.ui`
+
+List visible labeled controls with window, enabled state and logical bounds [left, top, right, bottom].
+
+Batch-safe: no.
+
+| parameter | type | required | default | meaning |
+|---|---|---|---|---|
+| `query` | string | no |  | Optional case-insensitive substring of the label |
 
 
 ## Other

@@ -22,7 +22,7 @@ struct PaletteState {
     // restacking does not invalidate every one of them.
     struct LayerThumb { unsigned int tex = 0; uint64_t revision = 0; int w = 0, h = 0; };
     std::map<const void*, LayerThumb> layer_thumbs;
-    // Ctrl+K command palette: the menu tree as it was when it opened.
+    // Ctrl+K command palette: menus and tools as they were when it opened.
     struct CommandEntry { std::string path, shortcut; bool enabled = true; std::function<void()> action; };
     std::vector<CommandEntry> cmd_entries;
     char cmd_query[128] = {0};

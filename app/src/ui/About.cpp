@@ -45,22 +45,26 @@ const char* platform() {
 
 }  // namespace
 
+void App::ensure_icon_texture() {
+    if (!about_tex) {
+        if (auto icon = firn::io::load_memory(kFirnIconPng, kFirnIconPng_size)) {
+            glGenTextures(1, &about_tex);
+            glBindTexture(GL_TEXTURE_2D, about_tex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, icon->width(), icon->height(), 0, GL_RGBA, GL_UNSIGNED_BYTE, icon->data());
+        }
+    }
+}
+
 void App::draw_about_dialog() {
     if (show_about_dialog) {
         show_about_dialog = false;
         ImGui::OpenPopup("About Firn");
-        if (!about_tex) {
-            if (auto icon = firn::io::load_memory(kFirnIconPng, kFirnIconPng_size)) {
-                glGenTextures(1, &about_tex);
-                glBindTexture(GL_TEXTURE_2D, about_tex);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-                glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, icon->width(), icon->height(), 0, GL_RGBA, GL_UNSIGNED_BYTE, icon->data());
-            }
-        }
+        ensure_icon_texture();
         if (about_gl.empty()) {
             const char* renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
             const char* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));

@@ -7,6 +7,20 @@ section into the next version.
 ## Unreleased
 
 ### Added
+- File > Save a Copy and `file.save_copy` export a separate file without
+  changing where Save writes or marking outstanding edits as saved.
+- Collapse or expand the objects of all vector layers in the Layers
+  palette. The driver reports object counts and expansion state.
+- Search commands and tools together with Ctrl+K or the toolbar button.
+  The welcome screen also offers paste and shows keyboard shortcuts.
+- Inspect labeled controls with `firn-cli ui` and operate dialogs with
+  `app.click`, `app.key` and `app.type` through the CLI, socket or MCP.
+  State includes document IDs for `file.activate`, selection bounds,
+  window dimensions and background jobs.
+- The CLI accepts `key=value` arguments and JSON on stdin. Search actions
+  with `firn-cli list` or the MCP `describe` query. Packages include the
+  Python MCP server and API reference. An MCP session using `--socket`
+  lets the CLI use the same window between calls.
 - An MCP server, `scripts/firn_mcp.py`, so an agent (egirl, Claude Code,
   Codex, any Model Context Protocol client) can operate Firn through its
   action API: `describe` for the catalogue and each action's schema, `do`
@@ -65,6 +79,14 @@ section into the next version.
   `image.upscale` does the same from a script.
 
 ### Changed
+- Drawing curved outlines checks only pixels near each segment. Adding
+  a vector object paints it over the existing shapes without redrawing
+  the entire layer. Short scripted drags use fewer intermediate frames.
+- CLI launches accept the mouse between scripted gestures. Set
+  `FIRN_SHARED_INPUT=0` for exclusive scripted input. Finish open dialogs
+  before issuing edits. Ctrl+Enter applies Text Entry.
+- `image.resize` keeps proportions when given only one dimension. Pass both
+  to set the exact width and height. CLI file paths use the caller's folder.
 - Generative Fill sends a window around the selection instead of the whole
   layer. The service resizes whatever it is given to what the model works
   at, so a 500 pixel repair inside a 3000 pixel photograph used to arrive
@@ -83,6 +105,15 @@ section into the next version.
   and the model's own shift in exposure is measured against the part of the
   window it did not change and taken back out, which is what otherwise
   leaves a filled area visibly darker than the picture around it.
+
+### Fixed
+- Resize, crop, canvas size changes and rotation now transform editable
+  vector paths along with the image. Previously a smaller canvas could
+  cut off full-size artwork.
+- Opening command search with no document could crash Firn.
+- `--launch` works on its own and opens a requested file even when reusing
+  a running editor. A failed open stops the following edit. Scripted JPEG
+  and WebP saves no longer leave a quality prompt open.
 
 ## 0.9.0 (2026-09-22)
 

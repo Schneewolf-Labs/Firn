@@ -1,4 +1,5 @@
 #include "ui/FileDialog.h"
+#include "UiSnapshot.h"
 
 #include <SDL_opengl.h>
 
@@ -269,6 +270,7 @@ bool FileDialog::draw() {
         if (fs::is_directory(dir_buf_, ec)) set_dir(dir_buf_);
         else error_ = "No such folder";
     }
+    label_last_control("Folder");
 
     // Listing, with a preview pane of the selected image at the right.
     const float footer = ImGui::GetFrameHeightWithSpacing() * (mode_ == Mode::Save ? 3 : 2) + ImGui::GetTextLineHeightWithSpacing() + 8;
@@ -303,6 +305,7 @@ bool FileDialog::draw() {
                     }
                 }
                 if (show_thumbs_) {
+                    label_last_control(label.c_str());
                     ImDrawList* dl = ImGui::GetWindowDrawList();
                     if (e.thumb) {
                         const float k = std::min(row_h / e.thumb_w, row_h / e.thumb_h);
@@ -361,6 +364,7 @@ bool FileDialog::draw() {
     if (ImGui::InputText("##name", name_buf_, sizeof(name_buf_), ImGuiInputTextFlags_EnterReturnsTrue)) {
         if (accept(name_buf_)) accepted = true;
     }
+    label_last_control("File name");
     ImGui::SameLine();
     if (ImGui::Checkbox("All files", &show_all_)) refresh();
     ImGui::SameLine();

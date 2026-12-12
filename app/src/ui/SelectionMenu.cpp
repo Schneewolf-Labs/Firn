@@ -155,8 +155,8 @@ void App::draw_selections_menu(MenuBuilder& m) {
     m.item("Defloat", "Ctrl+Shift+F", has_floating_layer(), [=, this] { defloat(); });
     m.separator();
     if (m.begin_menu("Load/Save Selection", has_doc)) {
-        if (m.begin_menu("Load Selection From Alpha Channel", !doc->alpha_channels().empty())) {
-            for (size_t i = 0; i < doc->alpha_channels().size(); ++i) {
+        if (m.begin_menu("Load Selection From Alpha Channel", has_doc && !doc->alpha_channels().empty())) {
+            for (size_t i = 0; has_doc && i < doc->alpha_channels().size(); ++i) {
                 m.push_id(static_cast<int>(i));
                 m.item(doc->alpha_channels()[i].name.c_str(), nullptr, true, [this, i] { set_selection("Load Selection From Alpha Channel", doc->alpha_channels()[i].mask); });
                 m.pop_id();
@@ -165,7 +165,7 @@ void App::draw_selections_menu(MenuBuilder& m) {
             m.item("Delete All Alpha Channels", nullptr, true, [=, this] { show_delete_alpha_prompt = true; });
             m.end_menu();
         }
-        m.item("Save Selection To Alpha Channel...", nullptr, doc->has_selection(), [=, this] {
+        m.item("Save Selection To Alpha Channel...", nullptr, has_sel, [=, this] {
             std::snprintf(alpha_name_buf, sizeof(alpha_name_buf), "Selection #%zu", doc->alpha_channels().size() + 1);
             show_alpha_save_dialog = true;
         });

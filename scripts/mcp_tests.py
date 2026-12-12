@@ -275,6 +275,18 @@ def main():
         check(missing.get("isError") is True, "describing an unknown action is a tool error")
         legacy = json.loads(text_of(client.tool("describe", {"legacy": True})))
         check(len(legacy["legacy_commands"]) > 50, "legacy commands are listed on request")
+        filtered = json.loads(text_of(client.tool("describe", {"query": "ReSiZe"})))
+        check([a["name"] for group in filtered["actions"].values() for a in group] == ["image.resize"],
+              "a partial name narrows the catalogue")
+        ui = json.loads(text_of(client.tool("do", {"action": "app.ui", "args": {"query": "new image"}})))
+        check(any(c["label"] == "New image" and c["enabled"] for c in ui["controls"]),
+              "app.ui reports the welcome controls")
+        check(not client.tool("do", {"action": "app.click", "args": {"label": "New image"}}).get("isError")
+              and json.loads(text_of(client.tool("state")))["popup"], "app.click opens the dialog")
+        check(client.tool("do", {"action": "app.click", "args": {"label": "New image"}}).get("isError"),
+              "app.click refuses controls behind a modal")
+        check(not client.tool("do", {"action": "app.key", "args": {"key": "Escape"}}).get("isError")
+              and not json.loads(text_of(client.tool("state")))["popup"], "app.key dismisses the dialog")
 
         made = client.tool("do", {"action": "file.new", "args": {"width": 200, "height": 100, "color": "#336699"}})
         check(not made.get("isError") and json.loads(text_of(made))["ok"] is True, "do file.new succeeds")

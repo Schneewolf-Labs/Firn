@@ -34,6 +34,7 @@ struct BackgroundJob {
     std::vector<firn::Image> upscaled;      // Upscale: the enlarged layers, by layer index
     int upscale_w = 0, upscale_h = 0;       // Upscale: the size they came back at
     std::string path, error;       // Save and Open
+    bool save_copy = false;        // Save a Copy keeps the working document attached to its original file
     std::string note;              // Fill, NewLayer: what a hosted model charged, for the status line
     firn::Image whole;             // Fill, NewLayer: the model's whole answer, kept as a hidden layer
     std::string whole_name;
