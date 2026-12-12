@@ -893,7 +893,8 @@ static void test_text_and_polyline() {
     // coverage, including clipped edges, crossings and zero-length lines.
     using Points = std::vector<std::pair<float, float>>;
     for (const Points& pts : {Points{{2.25f, 4.75f}},
-                             Points{{-3, 37}, {48, -9}, {48, -9}, {2, 1}, {32, 35}, {4, 35}, {4, -8}}}) {
+                             Points{{-3.0f, 37.0f}, {48.0f, -9.0f}, {48.0f, -9.0f}, {2.0f, 1.0f},
+                                    {32.0f, 35.0f}, {4.0f, 35.0f}, {4.0f, -8.0f}}}) {
         for (bool aa : {false, true}) for (float width : {0.4f, 1.5f, 7.3f, 23.0f}) {
             const Mask m = mask::polyline(42, 38, pts, width, aa);
             const float r = std::max(width * 0.5f, 0.5f);
