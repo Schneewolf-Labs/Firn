@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 #include "firn/adjust.h"
@@ -149,27 +150,33 @@ void clarify(Image& img, int strength) {
     strength = std::clamp(strength, 1, 5);
     Image blurred = img;
     raster::gaussian_blur(blurred, 8.0f + strength * 4.0f);
+    const int w = img.width(), h = img.height();
     uint8_t* d = img.data();
     const uint8_t* b = blurred.data();
     const float k = 0.15f * strength;
-    for (size_t i = 0; i < img.size_bytes(); i += 4) {
-        if (!d[i + 3]) continue;
-        const float y = luma(d + i), yb = luma(b + i);
-        float delta = (y - yb) * k;
-        // The local contrast is added to every channel, not multiplied in:
-        // scaling by ny/y sent a dark pixel in a bright neighborhood to pure
-        // black, which blocked up the shadows of any contrasty photo. The
-        // room left at each end also limits the push, so nothing is driven
-        // into 0 or 255 just because its surroundings are far away.
-        const float room = delta > 0.0f ? 255.0f - std::max({d[i], d[i + 1], d[i + 2]})
-                                        : static_cast<float>(std::min({d[i], d[i + 1], d[i + 2]}));
-        // Approach the room left at that end instead of running past it, so
-        // a small push is untouched and a large one lands just short of the
-        // limit. Local contrast then never invents a pure black or white.
-        if (room > 0.5f) delta = std::copysign(room * (1.0f - std::exp(-std::abs(delta) / room)), delta);
-        else delta = 0.0f;
-        for (int c = 0; c < 3; ++c) d[i + c] = clamp8(d[i + c] + delta);
-    }
+    const size_t stride = static_cast<size_t>(w) * 4;
+    parallel::rows(h, static_cast<size_t>(w) * 8, [&](int y0, int y1) {
+        const size_t i0 = static_cast<size_t>(y0) * stride;
+        const size_t i1 = static_cast<size_t>(y1) * stride;
+        for (size_t i = i0; i < i1; i += 4) {
+            if (!d[i + 3]) continue;
+            const float y = luma(d + i), yb = luma(b + i);
+            float delta = (y - yb) * k;
+            // The local contrast is added to every channel, not multiplied in:
+            // scaling by ny/y sent a dark pixel in a bright neighborhood to pure
+            // black, which blocked up the shadows of any contrasty photo. The
+            // room left at each end also limits the push, so nothing is driven
+            // into 0 or 255 just because its surroundings are far away.
+            const float room = delta > 0.0f ? 255.0f - std::max({d[i], d[i + 1], d[i + 2]})
+                                            : static_cast<float>(std::min({d[i], d[i + 1], d[i + 2]}));
+            // Approach the room left at that end instead of running past it, so
+            // a small push is untouched and a large one lands just short of the
+            // limit. Local contrast then never invents a pure black or white.
+            if (room > 0.5f) delta = std::copysign(room * (1.0f - std::exp(-std::abs(delta) / room)), delta);
+            else delta = 0.0f;
+            for (int c = 0; c < 3; ++c) d[i + c] = clamp8(d[i + c] + delta);
+        }
+    });
 }
 
 void black_white_points(Image& img, Color src_black, Color src_white, Color dst_black, Color dst_white) {
@@ -230,36 +237,114 @@ void salt_and_pepper(Image& img, int speck_size, int sensitivity, bool include_s
 static void smooth_flat(Image& img, float radius, float color_sigma, float amount) {
     const int r = std::max(1, static_cast<int>(std::ceil(radius)));
     const int w = img.width(), h = img.height();
+    if (w <= 0 || h <= 0) return;
     const Image src = img;
     const uint8_t* s = src.data();
     uint8_t* d = img.data();
-    std::vector<float> spatial(static_cast<size_t>(2 * r + 1) * (2 * r + 1));
+    const int span = 2 * r + 1;
+    std::vector<float> spatial(static_cast<size_t>(span) * static_cast<size_t>(span));
     for (int dy = -r; dy <= r; ++dy)
-        for (int dx = -r; dx <= r; ++dx) spatial[static_cast<size_t>((dy + r) * (2 * r + 1) + dx + r)] = std::exp(-(dx * dx + dy * dy) / (2.0f * radius * radius));
+        for (int dx = -r; dx <= r; ++dx)
+            spatial[static_cast<size_t>((dy + r) * span + dx + r)] =
+                std::exp(-static_cast<float>(dx * dx + dy * dy) / (2.0f * radius * radius));
+
+    // Precompute per-pixel luma once instead of (2r+1)^2 times per pixel, and
+    // tabulate the Gaussian range kernel over |dl| in [0, 255] at 1/4-luma steps.
+    // Transparent pixels get a sentinel luma (-1000) that maps to range_lut[kSentinel] == 0,
+    // eliminating the per-tap alpha branch inside the (2r+1)^2 loop.
+    std::unique_ptr<float[]> luma_buf(new float[static_cast<size_t>(w) * static_cast<size_t>(h)]);
+    float* lum = luma_buf.get();
+    parallel::rows(h, static_cast<size_t>(w) * 2, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const size_t row = static_cast<size_t>(y) * w;
+            const uint8_t* sr = s + row * 4;
+            float* lr = lum + row;
+            for (int x = 0; x < w; ++x) {
+                const uint8_t* p = sr + static_cast<size_t>(x) * 4;
+                lr[x] = p[3] ? luma(p) : -1000.0f;
+            }
+        }
+    });
+
+    constexpr int kLutSteps = 4;
+    constexpr int kLutMax = 255 * kLutSteps;
+    constexpr int kSentinel = kLutMax + 1;
+    std::array<float, kSentinel + 1> range_lut;
     const float inv2s = 1.0f / (2.0f * color_sigma * color_sigma);
-    parallel::rows(h, static_cast<size_t>(w) * (2 * r + 1) * (2 * r + 1), [&](int ry0, int ry1) {
-    for (int y = ry0; y < ry1; ++y)
-        for (int x = 0; x < w; ++x) {
-            const size_t i = (static_cast<size_t>(y) * w + x) * 4;
-            if (!s[i + 3]) continue;
-            const float l0 = luma(s + i);
-            float acc[3] = {0, 0, 0}, wsum = 0;
-            for (int dy = -r; dy <= r; ++dy) {
-                const int py = y + dy;
-                if (py < 0 || py >= h) continue;
-                for (int dx = -r; dx <= r; ++dx) {
+    const float inv_step = 1.0f / static_cast<float>(kLutSteps);
+    for (int i = 0; i <= kLutMax; ++i) {
+        const float dl = static_cast<float>(i) * inv_step;
+        range_lut[static_cast<size_t>(i)] = std::exp(-dl * dl * inv2s);
+    }
+    range_lut[kSentinel] = 0.0f;
+
+    const int x_lo = std::min(r, w);
+    const int x_hi = std::max(x_lo, w - r);
+    const size_t stride = static_cast<size_t>(w) * 4;
+    parallel::rows(h, static_cast<size_t>(w) * static_cast<size_t>(span) * static_cast<size_t>(span), [&](int ry0, int ry1) {
+        auto eval_border = [&](int x, int y) {
+            const size_t idx = static_cast<size_t>(y) * w + static_cast<size_t>(x);
+            const size_t i = idx * 4;
+            if (!s[i + 3]) return;
+            const float l0 = lum[idx];
+            float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, wsum = 0.0f;
+            const int dy0 = std::max(-r, -y), dy1 = std::min(r, h - 1 - y);
+            const int dx0 = std::max(-r, -x), dx1 = std::min(r, w - 1 - x);
+            for (int dy = dy0; dy <= dy1; ++dy) {
+                const size_t py = static_cast<size_t>(y + dy) * w;
+                const float* sp_row = spatial.data() + static_cast<size_t>(dy + r) * span + r;
+                const float* lrow = lum + py;
+                const uint8_t* srow = s + py * 4;
+                for (int dx = dx0; dx <= dx1; ++dx) {
                     const int px = x + dx;
-                    if (px < 0 || px >= w) continue;
-                    const uint8_t* q = s + (static_cast<size_t>(py) * w + px) * 4;
-                    if (!q[3]) continue;
-                    const float dl = luma(q) - l0;
-                    const float wt = spatial[static_cast<size_t>((dy + r) * (2 * r + 1) + dx + r)] * std::exp(-dl * dl * inv2s);
-                    for (int c = 0; c < 3; ++c) acc[c] += q[c] * wt;
+                    const uint8_t* q = srow + static_cast<size_t>(px) * 4;
+                    const int li = std::min(kSentinel, static_cast<int>(std::abs(lrow[px] - l0) * kLutSteps + 0.5f));
+                    const float wt = sp_row[dx] * range_lut[static_cast<size_t>(li)];
+                    a0 += q[0] * wt; a1 += q[1] * wt; a2 += q[2] * wt;
                     wsum += wt;
                 }
             }
-            if (wsum <= 0.0f) continue;
-            for (int c = 0; c < 3; ++c) d[i + c] = clamp8(d[i + c] + (acc[c] / wsum - d[i + c]) * amount);
+            if (wsum <= 0.0f) return;
+            const float inv_w = 1.0f / wsum;
+            d[i + 0] = clamp8(d[i + 0] + (a0 * inv_w - d[i + 0]) * amount);
+            d[i + 1] = clamp8(d[i + 1] + (a1 * inv_w - d[i + 1]) * amount);
+            d[i + 2] = clamp8(d[i + 2] + (a2 * inv_w - d[i + 2]) * amount);
+        };
+        for (int y = ry0; y < ry1; ++y) {
+            if (y < r || y >= h - r) {
+                for (int x = 0; x < w; ++x) eval_border(x, y);
+                continue;
+            }
+            for (int x = 0; x < x_lo; ++x) eval_border(x, y);
+            uint8_t* drow = d + static_cast<size_t>(y) * stride;
+            const uint8_t* srow_c = s + static_cast<size_t>(y) * stride;
+            const float* lrow_c = lum + static_cast<size_t>(y) * w;
+            for (int x = x_lo; x < x_hi; ++x) {
+                const size_t xo = static_cast<size_t>(x) * 4;
+                if (!srow_c[xo + 3]) continue;
+                const float l0 = lrow_c[x];
+                float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, wsum = 0.0f;
+                for (int dy = -r; dy <= r; ++dy) {
+                    const size_t py = static_cast<size_t>(y + dy) * w;
+                    const float* sp_row = spatial.data() + static_cast<size_t>(dy + r) * span + r;
+                    const float* lrow = lum + py + x;
+                    const uint8_t* qrow = s + (py + static_cast<size_t>(x)) * 4;
+                    for (int dx = -r; dx <= r; ++dx) {
+                        const uint8_t* q = qrow + static_cast<ptrdiff_t>(dx) * 4;
+                        const int li = std::min(kSentinel, static_cast<int>(std::abs(lrow[dx] - l0) * kLutSteps + 0.5f));
+                        const float wt = sp_row[dx] * range_lut[static_cast<size_t>(li)];
+                        a0 += q[0] * wt; a1 += q[1] * wt; a2 += q[2] * wt;
+                        wsum += wt;
+                    }
+                }
+                if (wsum <= 0.0f) continue;
+                const float inv_w = 1.0f / wsum;
+                uint8_t* dp = drow + xo;
+                dp[0] = clamp8(dp[0] + (a0 * inv_w - dp[0]) * amount);
+                dp[1] = clamp8(dp[1] + (a1 * inv_w - dp[1]) * amount);
+                dp[2] = clamp8(dp[2] + (a2 * inv_w - dp[2]) * amount);
+            }
+            for (int x = x_hi; x < w; ++x) eval_border(x, y);
         }
     });
 }

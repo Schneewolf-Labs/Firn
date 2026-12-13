@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <vector>
 
@@ -117,29 +118,84 @@ struct SourceMap {
     bool is_ok(int x, int y) const { return x >= 0 && y >= 0 && x < w && y < h && ok[static_cast<size_t>(y) * w + x]; }
 };
 
-// Distance between the patch at a (inside the hole) and a candidate source
-// patch at b. Pixels of the target patch that are known image count for far
-// more than pixels still being synthesized: without that, a hole seeded flat
-// matches any flat region and the fill stays flat forever.
-int patch_distance(const Level& lv, int ax, int ay, int bx, int by, int r) {
-    const uint8_t* base = lv.img.data();
-    float total = 0.0f, weight = 0.0f;
-    for (int dy = -r; dy <= r; ++dy) {
-        const int ayy = std::clamp(ay + dy, 0, lv.h - 1), byy = by + dy;
-        for (int dx = -r; dx <= r; ++dx) {
-            const int axx = std::clamp(ax + dx, 0, lv.w - 1), bxx = bx + dx;
-            const size_t ai = static_cast<size_t>(ayy) * lv.w + axx;
-            const uint8_t* qa = base + ai * 4;
-            const uint8_t* qb = base + (static_cast<size_t>(byy) * lv.w + bxx) * 4;
-            const float w = lv.hole[ai] ? 0.25f : 1.0f;
-            int sq = 0;
-            for (int c = 0; c < 3; ++c) { const int d = qa[c] - qb[c]; sq += d * d; }
-            total += w * static_cast<float>(sq);
-            weight += w;
+// Target patch at (ax, ay) packed once so all candidate evaluations against it
+// read contiguous L1-resident bytes with no clamping or hole-mask lookups.
+struct TargetPatch {
+    std::vector<uint8_t> rgba_w;  // [r, g, b, w4] where w4 is 1 (hole) or 4 (known)
+    int64_t weight4 = 0;
+    bool uniform_w1 = false;
+
+    void fill(const Level& lv, int ax, int ay, int r) {
+        const int span = 2 * r + 1;
+        rgba_w.resize(static_cast<size_t>(span) * static_cast<size_t>(span) * 4);
+        const uint8_t* base = lv.img.data();
+        uint8_t* dst = rgba_w.data();
+        int64_t wsum = 0;
+        const bool interior = ax >= r && ax + r < lv.w && ay >= r && ay + r < lv.h;
+        if (interior) {
+            for (int dy = -r; dy <= r; ++dy) {
+                const size_t row = static_cast<size_t>(ay + dy) * lv.w + static_cast<size_t>(ax - r);
+                const uint8_t* qa = base + row * 4;
+                const uint8_t* hole = lv.hole.data() + row;
+                for (int dx = 0; dx < span; ++dx, qa += 4, dst += 4) {
+                    const uint8_t w4 = hole[dx] ? uint8_t{1} : uint8_t{4};
+                    dst[0] = qa[0]; dst[1] = qa[1]; dst[2] = qa[2]; dst[3] = w4;
+                    wsum += w4;
+                }
+            }
+        } else {
+            for (int dy = -r; dy <= r; ++dy) {
+                const int ayy = std::clamp(ay + dy, 0, lv.h - 1);
+                for (int dx = -r; dx <= r; ++dx, dst += 4) {
+                    const int axx = std::clamp(ax + dx, 0, lv.w - 1);
+                    const size_t ai = static_cast<size_t>(ayy) * lv.w + static_cast<size_t>(axx);
+                    const uint8_t* qa = base + ai * 4;
+                    const uint8_t w4 = lv.hole[ai] ? uint8_t{1} : uint8_t{4};
+                    dst[0] = qa[0]; dst[1] = qa[1]; dst[2] = qa[2]; dst[3] = w4;
+                    wsum += w4;
+                }
+            }
+        }
+        weight4 = wsum;
+        uniform_w1 = (wsum == static_cast<int64_t>(span) * span);
+    }
+};
+
+// Distance between the packed target patch and a candidate source patch at b.
+// Early-exits as soon as the partial weighted SSD reaches `best * weight4`,
+// returning `best` (never worse than an actual improvement).
+int patch_distance(const Level& lv, const TargetPatch& tp, int bx, int by, int r, int best) {
+    if (tp.weight4 <= 0) return INT32_MAX;
+    const int span = 2 * r + 1;
+    const int64_t cutoff = (best == INT32_MAX) ? INT64_MAX : static_cast<int64_t>(best) * tp.weight4;
+    const size_t stride = static_cast<size_t>(lv.w) * 4;
+    const uint8_t* row_b = lv.img.data() + (static_cast<size_t>(by - r) * lv.w + static_cast<size_t>(bx - r)) * 4;
+    const uint8_t* pa = tp.rgba_w.data();
+    int64_t total4 = 0;
+    if (tp.uniform_w1) {
+        for (int dy = 0; dy < span; ++dy, row_b += stride) {
+            const uint8_t* qb = row_b;
+            for (int dx = 0; dx < span; ++dx, pa += 4, qb += 4) {
+                const int d0 = static_cast<int>(pa[0]) - static_cast<int>(qb[0]);
+                const int d1 = static_cast<int>(pa[1]) - static_cast<int>(qb[1]);
+                const int d2 = static_cast<int>(pa[2]) - static_cast<int>(qb[2]);
+                total4 += d0 * d0 + d1 * d1 + d2 * d2;
+            }
+            if (total4 >= cutoff) return best;
+        }
+    } else {
+        for (int dy = 0; dy < span; ++dy, row_b += stride) {
+            const uint8_t* qb = row_b;
+            for (int dx = 0; dx < span; ++dx, pa += 4, qb += 4) {
+                const int d0 = static_cast<int>(pa[0]) - static_cast<int>(qb[0]);
+                const int d1 = static_cast<int>(pa[1]) - static_cast<int>(qb[1]);
+                const int d2 = static_cast<int>(pa[2]) - static_cast<int>(qb[2]);
+                total4 += static_cast<int64_t>(pa[3]) * (d0 * d0 + d1 * d1 + d2 * d2);
+            }
+            if (total4 >= cutoff) return best;
         }
     }
-    if (weight <= 0.0f) return INT32_MAX;
-    return static_cast<int>(total / weight);
+    return static_cast<int>(total4 / tp.weight4);
 }
 
 }  // namespace
@@ -242,9 +298,26 @@ bool content_aware_fill(Image& img, const Mask& region, const Options& opt) {
         }
         nnf.swap(next);
 
+        // Bounding box of hole pixels at this level so search and voting skip known areas.
+        int hx0 = lv.w, hy0 = lv.h, hx1 = 0, hy1 = 0;
+        for (int y = 0; y < lv.h; ++y) {
+            const uint8_t* hrow = lv.hole.data() + static_cast<size_t>(y) * lv.w;
+            for (int x = 0; x < lv.w; ++x) {
+                if (hrow[x]) {
+                    hx0 = std::min(hx0, x); hx1 = std::max(hx1, x + 1);
+                    hy0 = std::min(hy0, y); hy1 = std::max(hy1, y + 1);
+                }
+            }
+        }
+        if (hx0 >= hx1 || hy0 >= hy1) continue;
+
         // Coarse levels are tiny and decide the structure of the fill, so
         // they get many more rounds than the expensive fine ones.
         const int passes = std::max(1, opt.passes + 4 * li);
+        std::vector<int> dist(static_cast<size_t>(lv.w) * lv.h, INT32_MAX);
+        std::vector<float> acc(static_cast<size_t>(lv.w) * lv.h * 3, 0.0f);
+        std::vector<float> wsum(static_cast<size_t>(lv.w) * lv.h, 0.0f);
+        TargetPatch tp;
         for (int pass = 0; pass < passes; ++pass) {
             // Progress is reported per pass, which is the only granularity a
             // caller can act on without slowing the search down.
@@ -253,37 +326,47 @@ bool content_aware_fill(Image& img, const Mask& region, const Options& opt) {
                 if (!opt.on_progress(std::min(1.0f, done_passes / total_passes))) return false;
             }
             const bool forward = (pass % 2) == 0;
-            std::vector<int> dist(static_cast<size_t>(lv.w) * lv.h, INT32_MAX);
+            const int step = forward ? -1 : 1;
+            const int y_start = forward ? hy0 : hy1 - 1;
+            const int y_end = forward ? hy1 : hy0 - 1;
+            const int y_inc = forward ? 1 : -1;
+            const int x_start = forward ? hx0 : hx1 - 1;
+            const int x_end = forward ? hx1 : hx0 - 1;
+            const int x_inc = forward ? 1 : -1;
+            double dsum = 0;
+            long dn = 0;
             // Search: propagate a neighbor's match, then look randomly
             // around the current one with a shrinking radius.
-            for (int k = 0; k < lv.w * lv.h; ++k) {
-                const int idx = forward ? k : lv.w * lv.h - 1 - k;
-                const int x = idx % lv.w, y = idx / lv.w;
-                const size_t i = static_cast<size_t>(idx);
-                if (!lv.hole[i] || nnf[i * 2] < 0) continue;
-                int bx = nnf[i * 2], by = nnf[i * 2 + 1];
-                int best = patch_distance(lv, x, y, bx, by, r);
-                const int step = forward ? -1 : 1;
-                for (int axis = 0; axis < 2; ++axis) {
-                    const int nx = axis == 0 ? x + step : x, ny = axis == 0 ? y : y + step;
-                    if (nx < 0 || ny < 0 || nx >= lv.w || ny >= lv.h) continue;
-                    const size_t ni = static_cast<size_t>(ny) * lv.w + nx;
-                    if (!lv.hole[ni] || nnf[ni * 2] < 0) continue;
-                    const int cx = nnf[ni * 2] - (axis == 0 ? step : 0), cy = nnf[ni * 2 + 1] - (axis == 0 ? 0 : step);
-                    if (!src.is_ok(cx, cy)) continue;
-                    const int d = patch_distance(lv, x, y, cx, cy, r);
-                    if (d < best) { best = d; bx = cx; by = cy; }
+            for (int y = y_start; y != y_end; y += y_inc) {
+                const size_t row_off = static_cast<size_t>(y) * lv.w;
+                for (int x = x_start; x != x_end; x += x_inc) {
+                    const size_t i = row_off + static_cast<size_t>(x);
+                    if (!lv.hole[i] || nnf[i * 2] < 0) continue;
+                    int bx = nnf[i * 2], by = nnf[i * 2 + 1];
+                    tp.fill(lv, x, y, r);
+                    int best = patch_distance(lv, tp, bx, by, r, INT32_MAX);
+                    for (int axis = 0; axis < 2; ++axis) {
+                        const int nx = axis == 0 ? x + step : x, ny = axis == 0 ? y : y + step;
+                        if (nx < 0 || ny < 0 || nx >= lv.w || ny >= lv.h) continue;
+                        const size_t ni = static_cast<size_t>(ny) * lv.w + nx;
+                        if (!lv.hole[ni] || nnf[ni * 2] < 0) continue;
+                        const int cx = nnf[ni * 2] - (axis == 0 ? step : 0), cy = nnf[ni * 2 + 1] - (axis == 0 ? 0 : step);
+                        if ((cx == bx && cy == by) || !src.is_ok(cx, cy)) continue;
+                        const int d = patch_distance(lv, tp, cx, cy, r, best);
+                        if (d < best) { best = d; bx = cx; by = cy; }
+                    }
+                    for (int radius = std::max(lv.w, lv.h); radius > 1; radius /= 2) {
+                        const int cx = bx + static_cast<int>(next_random(rng) % static_cast<uint32_t>(2 * radius + 1)) - radius;
+                        const int cy = by + static_cast<int>(next_random(rng) % static_cast<uint32_t>(2 * radius + 1)) - radius;
+                        if ((cx == bx && cy == by) || !src.is_ok(cx, cy)) continue;
+                        const int d = patch_distance(lv, tp, cx, cy, r, best);
+                        if (d < best) { best = d; bx = cx; by = cy; }
+                    }
+                    nnf[i * 2] = bx;
+                    nnf[i * 2 + 1] = by;
+                    dist[i] = best;
+                    if (best != INT32_MAX) { dsum += best; ++dn; }
                 }
-                for (int radius = std::max(lv.w, lv.h); radius > 1; radius /= 2) {
-                    const int cx = bx + static_cast<int>(next_random(rng) % static_cast<uint32_t>(2 * radius + 1)) - radius;
-                    const int cy = by + static_cast<int>(next_random(rng) % static_cast<uint32_t>(2 * radius + 1)) - radius;
-                    if (!src.is_ok(cx, cy)) continue;
-                    const int d = patch_distance(lv, x, y, cx, cy, r);
-                    if (d < best) { best = d; bx = cx; by = cy; }
-                }
-                nnf[i * 2] = bx;
-                nnf[i * 2 + 1] = by;
-                dist[i] = best;
             }
 
             // Vote: every patch that covers a hole pixel offers its source's
@@ -291,34 +374,46 @@ bool content_aware_fill(Image& img, const Mask& region, const Options& opt) {
             // Votes are weighted by how well the patch matched, so a patch
             // that fits dominates instead of being averaged away by its
             // neighbors: a plain mean over every overlapping patch is a blur.
-            double dsum = 0;
-            long dn = 0;
-            for (size_t i = 0; i < dist.size(); ++i) if (lv.hole[i] && dist[i] != INT32_MAX) { dsum += dist[i]; ++dn; }
             const float temperature = dn ? std::max(1.0f, static_cast<float>(dsum / dn) * 0.5f) : 1.0f;
-            std::vector<float> acc(static_cast<size_t>(lv.w) * lv.h * 3, 0.0f);
-            std::vector<float> wsum(static_cast<size_t>(lv.w) * lv.h, 0.0f);
-            for (int y = 0; y < lv.h; ++y)
-                for (int x = 0; x < lv.w; ++x) {
+            for (int y = hy0; y < hy1; ++y) {
+                const size_t row = static_cast<size_t>(y) * lv.w + static_cast<size_t>(hx0);
+                std::memset(acc.data() + row * 3, 0, static_cast<size_t>(hx1 - hx0) * 3 * sizeof(float));
+                std::memset(wsum.data() + row, 0, static_cast<size_t>(hx1 - hx0) * sizeof(float));
+            }
+            for (int y = hy0; y < hy1; ++y)
+                for (int x = hx0; x < hx1; ++x) {
                     const size_t i = static_cast<size_t>(y) * lv.w + x;
                     if (!lv.hole[i] || nnf[i * 2] < 0) continue;
                     const int sx = nnf[i * 2], sy = nnf[i * 2 + 1];
                     const float pw = std::exp(-static_cast<float>(dist[i]) / temperature);
-                    for (int dy = -r; dy <= r; ++dy)
-                        for (int dx = -r; dx <= r; ++dx) {
-                            const int tx = x + dx, ty = y + dy;
-                            if (tx < 0 || ty < 0 || tx >= lv.w || ty >= lv.h) continue;
-                            const size_t ti = static_cast<size_t>(ty) * lv.w + tx;
+                    const int dy0 = std::max(-r, -y), dy1 = std::min(r, lv.h - 1 - y);
+                    const int dx0 = std::max(-r, -x), dx1 = std::min(r, lv.w - 1 - x);
+                    for (int dy = dy0; dy <= dy1; ++dy) {
+                        const size_t trow = static_cast<size_t>(y + dy) * lv.w;
+                        const size_t srow = static_cast<size_t>(sy + dy) * lv.w;
+                        for (int dx = dx0; dx <= dx1; ++dx) {
+                            const size_t ti = trow + static_cast<size_t>(x + dx);
                             if (!lv.hole[ti]) continue;
-                            const uint8_t* s = lv.img.data() + (static_cast<size_t>(sy + dy) * lv.w + (sx + dx)) * 4;
-                            for (int c = 0; c < 3; ++c) acc[ti * 3 + c] += pw * s[c];
+                            const uint8_t* s = lv.img.data() + (srow + static_cast<size_t>(sx + dx)) * 4;
+                            acc[ti * 3 + 0] += pw * s[0];
+                            acc[ti * 3 + 1] += pw * s[1];
+                            acc[ti * 3 + 2] += pw * s[2];
                             wsum[ti] += pw;
                         }
+                    }
                 }
-            for (size_t i = 0; i < wsum.size(); ++i) {
-                if (!lv.hole[i] || wsum[i] <= 1e-6f) continue;
-                uint8_t* d = lv.img.data() + i * 4;
-                for (int c = 0; c < 3; ++c) d[c] = static_cast<uint8_t>(std::clamp(acc[i * 3 + c] / wsum[i], 0.0f, 255.0f) + 0.5f);
-                d[3] = 255;
+            for (int y = hy0; y < hy1; ++y) {
+                const size_t row = static_cast<size_t>(y) * lv.w;
+                for (int x = hx0; x < hx1; ++x) {
+                    const size_t i = row + static_cast<size_t>(x);
+                    if (!lv.hole[i] || wsum[i] <= 1e-6f) continue;
+                    uint8_t* d = lv.img.data() + i * 4;
+                    const float inv_w = 1.0f / wsum[i];
+                    d[0] = static_cast<uint8_t>(std::clamp(acc[i * 3 + 0] * inv_w, 0.0f, 255.0f) + 0.5f);
+                    d[1] = static_cast<uint8_t>(std::clamp(acc[i * 3 + 1] * inv_w, 0.0f, 255.0f) + 0.5f);
+                    d[2] = static_cast<uint8_t>(std::clamp(acc[i * 3 + 2] * inv_w, 0.0f, 255.0f) + 0.5f);
+                    d[3] = 255;
+                }
             }
             // Averaging overlapping patches is what keeps a synthesized area
             // softer than the picture around it. The last pass of the finest
