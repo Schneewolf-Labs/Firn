@@ -24,7 +24,10 @@
 #include <SDL_opengl.h>
 
 #include "App.h"
+#include "Actions.h"
+#include "BackgroundJob.h"
 #include "firn/io.h"
+#include "imgui_internal.h"
 
 namespace {
 
@@ -322,15 +325,53 @@ std::string Driver::state_text(App& app) const {
     return o.str();
 }
 
+firn::json::Value Driver::window_info() const {
+    using firn::json::Value;
+    int w, h, pw, ph;
+    SDL_GetWindowSize(window_, &w, &h);
+    SDL_GL_GetDrawableSize(window_, &pw, &ph);
+    Value window = Value::object();
+    window.set("width", Value::number(w));
+    window.set("height", Value::number(h));
+    window.set("pixel_width", Value::number(pw));
+    window.set("pixel_height", Value::number(ph));
+    return window;
+}
+
 std::string Driver::state_json(App& app) const {
     using firn::json::Value;
     Value r = Value::object();
     r.set("tool", Value::string(app.tool().name()));
     r.set("documents", Value::number(static_cast<double>(app.docs.size())));
+    Value docs = Value::array();
+    for (int i = 0; i < static_cast<int>(app.docs.size()); ++i) {
+        Value entry = Value::object();
+        entry.set("id", Value::number(app.docs[i].uid));
+        entry.set("title", Value::string(app.document_title(i)));
+        entry.set("path", Value::string(i == app.current_doc ? app.doc_path : app.docs[i].doc_path));
+        entry.set("modified", Value::boolean(app.document_modified(i)));
+        entry.set("active", Value::boolean(i == app.current_doc));
+        docs.push(std::move(entry));
+    }
+    r.set("open_documents", std::move(docs));
+    r.set("window", window_info());
+    r.set("busy", Value::boolean(app.job_running()));
+    if (app.job) {
+        Value job = Value::object();
+        job.set("name", Value::string(app.job->name));
+        job.set("progress", Value::number(app.job->progress.load()));
+        job.set("cancellable", Value::boolean(app.job->cancellable.load()));
+        r.set("job", std::move(job));
+    }
     r.set("popup", Value::boolean(ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)));
+    if (const ImGuiWindow* modal = ImGui::GetTopMostPopupModal())
+        r.set("dialog", Value::string(modal->Name));
+    r.set("text_input", Value::boolean(ImGui::GetIO().WantTextInput));
+    r.set("shared_input", Value::boolean(shared_input));
     r.set("status", Value::string(app.status.substr(0, app.status.find('\n'))));
     if (app.doc) {
         Value d = Value::object();
+        d.set("id", Value::number(app.docs[app.current_doc].uid));
         d.set("title", Value::string(app.doc_title));
         d.set("path", Value::string(app.doc_path));
         d.set("modified", Value::boolean(app.modified()));
@@ -338,6 +379,17 @@ std::string Driver::state_json(App& app) const {
         d.set("height", Value::number(app.doc->height()));
         d.set("depth", Value::number(app.doc->bit_depth()));
         d.set("selection", Value::boolean(app.doc->has_selection()));
+        if (app.doc->has_selection()) {
+            const auto bounds = app.doc->selection().bounds();
+            Value rect = Value::array();
+            for (int v : {bounds.x0, bounds.y0, bounds.x1, bounds.y1}) rect.push(Value::number(v));
+            d.set("selection_bounds", std::move(rect));
+        }
+        const ImVec2 center = app.canvas_center, size = app.canvas_view_size;
+        Value canvas = Value::array();
+        for (float v : {center.x - size.x / 2, center.y - size.y / 2, center.x + size.x / 2, center.y + size.y / 2})
+            canvas.push(Value::number(v));
+        d.set("canvas", std::move(canvas));
         d.set("zoom", Value::number(app.zoom));
         const ImVec2 origin = image_to_window(app, 0, 0);
         Value o = Value::array();
@@ -373,6 +425,10 @@ std::string Driver::state_json(App& app) const {
             e.set("mask", Value::boolean(L.has_mask()));
             e.set("clipped", Value::boolean(L.clipped));
             e.set("lock_alpha", Value::boolean(L.lock_alpha));
+            if (L.is_vector()) {
+                e.set("objects", Value::number(static_cast<double>(L.objects.size())));
+                e.set("expanded", Value::boolean(L.expanded));
+            }
             if (L.type == firn::LayerType::Group) e.set("pass_through", Value::boolean(L.pass_through));
             if (!L.ranges.identity()) e.set("blend_ranges", firn::blend_ranges_json(L.ranges));
             layers.push(std::move(e));
@@ -429,8 +485,18 @@ bool Driver::parse_line(const std::string& line, App& app) {
         }
         if (pts.size() < 2) return false;
         pos(pts[0]); wait(2); down(b); wait(2);
-        for (size_t i = 0; i + 1 < pts.size(); ++i)
-            for (int k = 1; k <= 12; ++k) { const float t = k / 12.0f; pos(ImVec2(pts[i].x + (pts[i + 1].x - pts[i].x) * t, pts[i].y + (pts[i + 1].y - pts[i].y) * t)); wait(1); }
+        for (size_t i = 0; i + 1 < pts.size(); ++i) {
+            const float dx = pts[i + 1].x - pts[i].x, dy = pts[i + 1].y - pts[i].y;
+            // Long drags still get twelve updates. Dense brush paths need
+            // at most one update per logical pixel between supplied points.
+            const float distance = std::hypot(dx, dy);
+            const int samples = distance < 12 ? std::max(1, static_cast<int>(std::ceil(distance))) : 12;
+            for (int k = 1; k <= samples; ++k) {
+                const float t = static_cast<float>(k) / samples;
+                pos(ImVec2(pts[i].x + dx * t, pts[i].y + dy * t));
+                wait(1);
+            }
+        }
         wait(2); up(b); settle();
     } else if (op == "key" && a.size() >= 2) {
         // key NAME [ctrl] [shift] [alt]
@@ -489,17 +555,7 @@ bool Driver::parse_line(const std::string& line, App& app) {
         // drop:PATH pushes the SDL drop event, exercising the same path as a real drag-and-drop.
         Step s{Step::Drop}; s.text = line.substr(5); steps_.push_back(s); wait(2);
     } else if (op == "do" && a.size() >= 2) {
-        // do <Command> <json params>. One action belongs to the driver: a
-        // screenshot has to be taken after a render, not during a command.
-        if (a[1] == "app.screenshot") {
-            firn::json::Value params;
-            std::string path;
-            if (firn::json::parse(line.substr(3 + a[1].size() + 1), params)) path = params.get("path").as_string();
-            if (path.empty()) { ack("error app.screenshot needs a path"); return true; }
-            Step s{Step::Shot}; s.text = path; steps_.push_back(s);
-        } else {
-            Step s{Step::Do}; s.text = line.substr(3); steps_.push_back(s); wait(1);
-        }
+        Step s{Step::Do}; s.text = line.substr(3); steps_.push_back(s);
     } else if (op == "profile" && a.size() >= 3) {
         // profile assign|convert|remove sRGB|AdobeRGB|ProPhoto
         Step s{Step::Profile}; s.text = a[1] + " " + a[2]; steps_.push_back(s); wait(2);
@@ -517,6 +573,86 @@ bool Driver::parse_line(const std::string& line, App& app) {
     return true;
 }
 
+void Driver::queue_window_action(const std::string& name, const firn::json::Value& params, App& app) {
+    std::string error;
+    if (!validate_action(*find_action(name), params, error)) { ack("error " + error); return; }
+    if (name == "app.screenshot") {
+        Step shot{Step::Shot};
+        shot.text = params.get("path").str;
+        steps_.push_back(shot);
+    } else if (name == "app.key") {
+        const std::string key = params.get("key").str;
+        if (key_by_name(key) == ImGuiKey_None) { ack("error unknown key"); return; }
+        std::string line = "key " + key;
+        for (const char* mod : {"ctrl", "shift", "alt"})
+            if (params.get(mod).as_bool()) line += std::string(" ") + mod;
+        parse_line(line, app);
+        steps_.pop_back();  // replace raw Ack with a JSON reply
+    } else if (name == "app.type") {
+        if (!ImGui::GetIO().WantTextInput) { ack("error focus a text input first"); return; }
+        Step type{Step::Chars};
+        type.text = params.get("text").str;
+        steps_.push_back(type);
+        steps_.push_back(Step::Wait);
+    } else {
+        // Give dock nodes and newly opened popups time to settle.
+        Step wait{Step::Wait};
+        wait.frames = 2;
+        steps_.push_back(wait);
+        Step inspect{name == "app.ui" ? Step::Inspect : Step::Locate};
+        inspect.text = params.get(name == "app.ui" ? "query" : "label").str;
+        target_window_ = params.get("window").str;
+        steps_.push_back(inspect);
+        return;
+    }
+    steps_.push_back(Step::Result);
+}
+
+void Driver::finish_inspection() {
+    using firn::json::Value;
+    inspecting_ = false;
+    ui_.finish();
+    const Step request = steps_.front();
+    steps_.pop_front();
+    if (request.kind == Step::Inspect) {
+        Value reply = Value::object();
+        reply.set("ok", Value::boolean(true));
+        reply.set("window", window_info());
+        reply.set("controls", ui_.describe(request.text));
+        ack("result " + firn::json::dump(reply));
+        return;
+    }
+    std::string error;
+    const auto* item = ui_.target(request.text, target_window_, error);
+    if (!item) { ack("error " + error); return; }
+    if (request.kind == Step::Locate) {
+        target_id_ = item->id;
+        Step move{Step::MousePos};
+        move.x = item->center().x;
+        move.y = item->center().y;
+        steps_.push_back(move);
+        Step verify{Step::Verify};
+        verify.text = request.text;
+        steps_.push_back(verify);
+        return;
+    }
+    // Hovering can open menus or reflow a panel. Never press a replacement
+    // control that happens to have landed under the virtual pointer.
+    if (target_id_ != item->id || item->center().x != cx_ || item->center().y != cy_ ||
+        ImGui::GetCurrentContext()->HoveredId != target_id_) {
+        ack("error control moved or is covered, check app.ui");
+        return;
+    }
+    steps_.push_back(Step::MouseDown);
+    steps_.push_back(Step::Wait);
+    steps_.push_back(Step::MouseUp);
+    Step settle{Step::Wait};
+    settle.frames = 3;
+    settle.seconds = io_double_click_gap();
+    steps_.push_back(settle);
+    steps_.push_back(Step::Result);
+}
+
 void Driver::before_frame(App& app, SDL_Window* window) {
     window_ = window;
     poll_socket();
@@ -528,6 +664,13 @@ void Driver::before_frame(App& app, SDL_Window* window) {
     if (steps_.empty()) {
         const size_t nl = inbuf_.find('\n');
         if (nl == std::string::npos) return;
+        // Let a human finish a stroke, including a press queued by SDL this
+        // frame. A raw scripted down/up sequence still owns its own release.
+        if (shared_input && !held_buttons_) {
+            if (ImGui::IsAnyMouseDown()) return;
+            for (const auto& event : ImGui::GetCurrentContext()->InputEventsQueue)
+                if (event.Type == ImGuiInputEventType_MouseButton) return;
+        }
         std::string line = inbuf_.substr(0, nl);
         inbuf_.erase(0, nl + 1);
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -540,8 +683,8 @@ void Driver::before_frame(App& app, SDL_Window* window) {
         bool consumed_frame = false;
         switch (s.kind) {
             case Step::MousePos: cx_ = s.x; cy_ = s.y; cursor_valid_ = true; io.AddMousePosEvent(cx_, cy_); consumed_frame = true; break;
-            case Step::MouseDown: io.AddMouseButtonEvent(s.button, true); consumed_frame = true; break;
-            case Step::MouseUp: io.AddMouseButtonEvent(s.button, false); consumed_frame = true; break;
+            case Step::MouseDown: held_buttons_ |= 1u << s.button; io.AddMouseButtonEvent(s.button, true); consumed_frame = true; break;
+            case Step::MouseUp: held_buttons_ &= ~(1u << s.button); io.AddMouseButtonEvent(s.button, false); consumed_frame = true; break;
             case Step::KeyDown: io.AddKeyEvent(s.key, true); consumed_frame = true; break;
             case Step::KeyUp: io.AddKeyEvent(s.key, false); consumed_frame = true; break;
             case Step::Chars: io.AddInputCharactersUTF8(s.text.c_str()); consumed_frame = true; break;
@@ -565,6 +708,16 @@ void Driver::before_frame(App& app, SDL_Window* window) {
                 else if (dbl_time_ > 0.0f) { io.MouseDoubleClickTime = dbl_time_; dbl_time_ = 0.0f; }
                 break;
             case Step::Shot: pending_shot_ = s.text; shot_after_render_ = true; steps_.pop_front(); return;   // ack after the render
+            case Step::Inspect:
+            case Step::Locate:
+            case Step::Verify:
+                ui_.begin();
+                inspecting_ = true;
+                return;
+            case Step::Result:
+                steps_.pop_front();
+                ack("result {\"ok\":true}");
+                return;
             case Step::Tool: {
                 bool found = false;
                 for (size_t i = 0; i < app.tools.size(); ++i) if (s.text == app.tools[i]->name()) { app.select_tool(static_cast<int>(i)); found = true; }
@@ -664,6 +817,22 @@ void Driver::before_frame(App& app, SDL_Window* window) {
                 firn::json::Value params = firn::json::Value::object();
                 std::string perr;
                 if (sp != std::string::npos && !firn::json::parse(s.text.substr(sp + 1), params, &perr)) { steps_.clear(); ack("error bad json: " + perr); return; }
+                if (cmd == "app.ui" || cmd == "app.click" || cmd == "app.type" || cmd == "app.key" || cmd == "app.screenshot") {
+                    steps_.clear();
+                    queue_window_action(cmd, params, app);
+                    return;
+                }
+                // A preview may hold a temporary layer or a reference into
+                // this document. Finish the dialog before changing its data.
+                const bool inspect = cmd == "app.describe" || cmd == "image.metadata" || cmd == "object.list" ||
+                                     cmd == "ReturnImageInfo" || cmd == "ImageInfo" ||
+                                     (cmd == "generate.server" && !params.find("name"));
+                if (!inspect && (app.job || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))) {
+                    steps_.clear();
+                    ack(app.job ? "error " + app.job->name + " is still running" :
+                                  "error close the popup before editing, check app.ui for visible controls");
+                    return;
+                }
                 bool okc = true;
                 const std::string result = app.do_command(cmd, params, &okc);
                 steps_.clear();
@@ -701,6 +870,7 @@ void Driver::before_frame(App& app, SDL_Window* window) {
 }
 
 void Driver::after_render(App& app) {
+    if (inspecting_) finish_inspection();
     if (!shot_after_render_) return;
     shot_after_render_ = false;
     std::string err;

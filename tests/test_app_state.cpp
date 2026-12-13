@@ -1,4 +1,5 @@
 #include "App.h"
+#include "ui/CollectorMenuBuilder.h"
 #include "ui/MenuBuilder.h"
 #include "imgui.h"
 #include <filesystem>
@@ -54,6 +55,15 @@ static void close_mask(const std::filesystem::path&) {
     app.layer_set_mask("Mask", Mask(8,8,255)); app.set_mask_edit(true);
     app.close_document(app.current_doc, true);
     check(!app.mask_edit && !app.selection_edit, "closed document left stale mask mode");
+}
+static void empty_palette(const std::filesystem::path&) {
+    App app;
+    CollectorMenuBuilder menu;
+    app.draw_menu(menu); // the palette visits disabled submenus too
+    bool found = false;
+    for (const auto& entry : menu.entries)
+        if (entry.path == "Image > Increase Color Depth > 16 Bits per Channel") found = !entry.enabled;
+    check(found, "a command that needs a document should be visible and disabled");
 }
 static void deferred_menu(const std::filesystem::path&) {
     App app; app.new_document(8,8); app.layer_new(); edit(app,{255,0,0,255});
@@ -185,7 +195,7 @@ int main(int argc, char** argv) {
     ImGui::CreateContext();
     int failures=0;
     const std::map<std::string,void(*)(const std::filesystem::path&)> tests={
-        {"ui_scaling",ui_scaling},{"generate_servers",generate_servers},
+        {"ui_scaling",ui_scaling},{"generate_servers",generate_servers},{"empty_palette",empty_palette},
         {"dirty_branch",dirty_branch},{"dirty_trim",dirty_trim},{"switch_selection",switch_selection},{"close_mask",close_mask},{"deferred_menu",deferred_menu},{"trim_redo",trim_redo},{"parked_saved_state",parked_saved_state},{"pending_selection_save",pending_selection_save},{"pending_selection_close",pending_selection_close},{"context_flatten",context_flatten},{"untouched_selection_redo",untouched_selection_redo}};
     for (const auto& [name,test] : tests) {
         if (argc>1 && name!=argv[1]) continue;

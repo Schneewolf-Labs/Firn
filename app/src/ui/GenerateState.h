@@ -43,6 +43,20 @@ struct GenerateState {
     // while the panel is open.
     std::vector<int> refs;
 
+    // The part of the picture a Fill would send, for the canvas to outline
+    // while this palette is showing: without it the window is a number in a
+    // settings list, and whether the context around a repair is enough is
+    // a question about the picture. Worked out again only when the
+    // selection, the document's size or the active layer changes, since it
+    // means reading the whole mask -- not on every brush stroke.
+    bool frame_visible = false;
+    firn::raster::Rect frame;
+    int frame_w = 0, frame_h = 0;         // the size it goes at
+    const void* frame_doc = nullptr;
+    uint64_t frame_selection = 0;
+    int frame_doc_w = 0, frame_doc_h = 0;
+    int frame_layer = -1, frame_target = 0;
+
     // Until the size is set by hand it follows the image, so a new
     // document does not leave the panel offering 512x512 for a 4000px
     // photograph.

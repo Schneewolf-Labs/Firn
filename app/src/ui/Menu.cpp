@@ -6,7 +6,9 @@
 #include <memory>
 
 #include "App.h"
+#include "UiSnapshot.h"
 #include "GenerateBackend.h"
+#include "OpenRouter.h"
 #include "ui/MenuBuilder.h"
 #include "ui/MenuState.h"
 #include "ui/Shortcut.h"
@@ -158,6 +160,7 @@ void App::draw_menu(MenuBuilder& m) {
         m.separator();
         m.item("Save", "Ctrl+S", has_doc, [=, this] { save(); });
         m.item("Save As...", "Ctrl+Shift+S", has_doc, [=, this] { request_save_as(); });
+        m.item("Save a Copy...", nullptr, has_doc, [this] { request_save_copy(); });
         m.item("Revert", nullptr, has_doc && !doc_path.empty(), [=, this] { if (modified()) show_revert_prompt = true; else revert(); });
         if (m.begin_menu("Export", has_doc)) {
             m.item("Picture Tube...", nullptr, true, [=, this] { menu_state->tube_export_ready = false; show_tube_export_dialog = true; });
@@ -251,12 +254,12 @@ void App::draw_menu(MenuBuilder& m) {
             m.item("256 Colors...", nullptr, true, [=, this] { depth_colors = 256; show_depth_dialog = true; });
             m.item("32K Colors", nullptr, true, [=, this] { image_decrease_depth(32, false); });
             m.item("64K Colors", nullptr, true, [=, this] { image_decrease_depth(64, false); });
-            m.item("8 Bits per Channel", nullptr, doc->bit_depth() == 16, [=, this] { run(std::make_unique<StateEditCommand>("Decrease to 8 Bits per Channel", [](Document& d) { d.set_bit_depth(8); })); });
+            m.item("8 Bits per Channel", nullptr, has_doc && doc->bit_depth() == 16, [=, this] { run(std::make_unique<StateEditCommand>("Decrease to 8 Bits per Channel", [](Document& d) { d.set_bit_depth(8); })); });
             m.end_menu();
         }
         if (m.begin_menu("Increase Color Depth", has_doc)) {
             m.text("Images are 16 million colors; 16 bits per channel is optional.");
-            m.item("16 Bits per Channel", nullptr, doc->bit_depth() == 8, [=, this] { run(std::make_unique<StateEditCommand>("Increase to 16 Bits per Channel", [](Document& d) { d.set_bit_depth(16); })); });
+            m.item("16 Bits per Channel", nullptr, has_doc && doc->bit_depth() == 8, [=, this] { run(std::make_unique<StateEditCommand>("Increase to 16 Bits per Channel", [](Document& d) { d.set_bit_depth(16); })); });
             m.end_menu();
         }
         if (m.begin_menu("Palette", has_layer)) {
@@ -280,7 +283,7 @@ void App::draw_menu(MenuBuilder& m) {
         m.separator();
         if (m.begin_menu("Color Management", has_doc)) {
             const icc::Profile prof = document_profile();
-            const std::string profile_text = std::string("Profile: ") + (doc->icc().empty() ? "(untagged, treated as sRGB)" : prof.description.empty() ? "(unnamed)" : prof.description.c_str());
+            const std::string profile_text = std::string("Profile: ") + (!has_doc || doc->icc().empty() ? "(untagged, treated as sRGB)" : prof.description.empty() ? "(unnamed)" : prof.description.c_str());
             m.text(profile_text.c_str());
             m.item("Color Managed Display", nullptr, true, [=, this] {
                 color_managed_display = !color_managed_display;
@@ -301,7 +304,7 @@ void App::draw_menu(MenuBuilder& m) {
                 m.item("ProPhoto RGB", nullptr, true, [=, this] { convert_to_profile(icc::prophoto_rgb(), icc::encode(icc::prophoto_rgb(), "ProPhoto RGB"), "Convert to ProPhoto RGB"); });
                 m.end_menu();
             }
-            m.item("Remove Profile", nullptr, !doc->icc().empty(), [=, this] { assign_profile({}, "Remove Profile"); });
+            m.item("Remove Profile", nullptr, has_doc && !doc->icc().empty(), [=, this] { assign_profile({}, "Remove Profile"); });
             m.end_menu();
         }
         m.item("Count Colors Used", nullptr, has_doc, [=, this] { image_count_colors(); });
@@ -524,7 +527,7 @@ void App::draw_menu(MenuBuilder& m) {
             m.end_menu();
         }
         if (m.begin_menu("Arrange", nsel > 0)) {
-            const int n = static_cast<int>(doc->layer(layer).objects.size()) + 1;
+            const int n = on_vector ? static_cast<int>(doc->layer(layer).objects.size()) + 1 : 0;
             m.item("Bring to Top", nullptr, true, [this, n] { object_arrange(n); });
             m.item("Move Up", nullptr, true, [=, this] { object_arrange(1); });
             m.item("Move Down", nullptr, true, [=, this] { object_arrange(-1); });
@@ -697,6 +700,7 @@ void App::draw_dialogs() {
     if (file_dialog.draw()) {
         if (file_op == PendingFileOp::Open) open_document_async(file_dialog.path());
         else if (file_op == PendingFileOp::SaveAs) save_document_async(file_dialog.path());
+        else if (file_op == PendingFileOp::SaveCopy) save_document_async(file_dialog.path(), true);
         else if (file_op == PendingFileOp::LoadSelection) load_selection(file_dialog.path());
         else if (file_op == PendingFileOp::SaveSelection) save_selection(file_dialog.path());
         else if (file_op == PendingFileOp::LoadPalette) load_palette(file_dialog.path());
@@ -764,7 +768,7 @@ void App::draw_dialogs() {
             // addresses are a named list rather than a single field.
             ImGui::TextUnformatted("Image model servers");
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("stable-diffusion.cpp servers, on this machine or elsewhere.\nOne holds one model, so list the ones you use and pick\nbetween them in the Generate palette. Off while empty.");
+                ImGui::SetTooltip("stable-diffusion.cpp servers, on this machine or elsewhere,\nor hosted models written openrouter:<model>. One server holds\none model, so list the ones you use and pick between them in\nthe Generate palette. Off while empty.");
             if (c.generate_servers.empty()) ImGui::TextDisabled("None: generation, fill and edit are off.");
             int remove = -1;
             for (size_t i = 0; i < c.generate_servers.size(); ++i) {
@@ -806,6 +810,51 @@ void App::draw_dialogs() {
                     c.generate_url = c.generate_servers.empty() ? std::string() : c.generate_servers.front().url;
             }
             if (ImGui::SmallButton("Add server")) c.generate_servers.push_back({"", ""});
+            ImGui::SameLine();
+            // A hosted model is an entry like any other; this only saves
+            // looking up the address form. The id can be changed to any of
+            // OpenRouter's image models.
+            if (ImGui::SmallButton("Add OpenRouter model"))
+                c.generate_servers.push_back({"Gemini 3.1 Flash Image", firn::openrouter::address_for("google/gemini-3.1-flash-image")});
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Gemini, GPT Image, Seedream, FLUX and others through one key.\nEdit the part after openrouter: to choose another model;\nopenrouter.ai/models lists the ones that make images.\nThe part of the picture being edited is sent to OpenRouter\nand the model's provider, and each picture is paid for.");
+            // The key is read from the environment first, so a key exported
+            // in the shell is never copied into a file; otherwise it is kept
+            // in a file of its own that only this user can read.
+            bool any_openrouter = false;
+            for (const auto& g : c.generate_servers) any_openrouter |= firn::openrouter::is_address(g.url);
+            if (any_openrouter) {
+                static char key_buf[256] = "";
+                std::string source;
+                const bool have_key = !firn::openrouter::key(&source).empty();
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted("OpenRouter key");
+                ImGui::SameLine();
+                if (source == "OPENROUTER_API_KEY") {
+                    ImGui::TextDisabled("from OPENROUTER_API_KEY");
+                } else {
+                    ImGui::SetNextItemWidth(260);
+                    ImGui::InputTextWithHint("##orkey", have_key ? "saved; type a new one to replace it" : "sk-or-...",
+                                             key_buf, sizeof key_buf, ImGuiInputTextFlags_Password);
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(key_buf[0] == 0);
+                    if (ImGui::SmallButton("Save key")) {
+                        std::string err;
+                        if (firn::openrouter::save_key(key_buf, &err)) say("OpenRouter key saved");
+                        else fail("The OpenRouter key was not saved: " + err);
+                        std::fill(std::begin(key_buf), std::end(key_buf), '\0');
+                    }
+                    ImGui::EndDisabled();
+                    if (have_key) {
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton("Forget key")) {
+                            std::string err;
+                            firn::openrouter::save_key("", &err);
+                            say("OpenRouter key removed");
+                        }
+                    }
+                }
+            }
         }
         ImGui::SetNextItemWidth(160); ImGui::InputInt("New image width", &c.new_width);
         ImGui::SetNextItemWidth(160); ImGui::InputInt("New image height", &c.new_height);
@@ -934,7 +983,7 @@ void App::draw_dialogs() {
         if (ImGui::Button("Save") || ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) {
             const std::string p = pending_jpeg_path;
             ImGui::CloseCurrentPopup();
-            save_document_async(p);
+            save_document_async(p, pending_jpeg_copy);
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) { pending_jpeg_path.clear(); ImGui::CloseCurrentPopup(); }
@@ -1052,6 +1101,7 @@ void App::draw_dialogs() {
             }
         }
 
+        label_last_control("Presets");
         ImGui::SeparatorText("Image dimensions");
         const char* fmt = ms.new_units == 0 ? "%.0f" : "%.2f";
         ImGui::SetNextItemWidth(120);
@@ -1068,6 +1118,7 @@ void App::draw_dialogs() {
                 ms.new_dim_w = ms.new_dim_w * from / to;
                 ms.new_dim_h = ms.new_dim_h * from / to;
             }
+            label_last_control("Units");
         }
         ImGui::SetNextItemWidth(120);
         if (ImGui::InputFloat("Height", &ms.new_dim_h, 0, 0, fmt)) ms.new_preset = 0;
@@ -1079,6 +1130,7 @@ void App::draw_dialogs() {
         ImGui::SameLine();
         ImGui::SetNextItemWidth(130);
         ImGui::Combo("##resunits", &ms.new_res_units, "Pixels/inch\0Pixels/cm\0");
+        label_last_control("Resolution units");
         ms.new_resolution = std::clamp(ms.new_resolution, 1.0f, 10000.0f);
         ms.new_dim_w = std::max(ms.new_dim_w, 0.01f);
         ms.new_dim_h = std::max(ms.new_dim_h, 0.01f);
@@ -1093,6 +1145,7 @@ void App::draw_dialogs() {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("A vector layer above the background, ready to draw shapes on.");
         ImGui::SetNextItemWidth(190);
         ImGui::Combo("Depth", &ms.new_depth, "8 bits a channel\0" "16 bits a channel\0");
+        label_last_control("Depth");
         ImGui::Checkbox("Transparent", &ms.new_transparent);
         if (!ms.new_transparent) {
             ImGui::SameLine();
@@ -1223,6 +1276,7 @@ void App::draw_dialogs() {
         }
         ImGui::SetNextItemWidth(160);
         ImGui::Combo("Resample", &menu_state->resize_filter, "Pixel resize\0Bilinear\0Bicubic\0Edge directed\0Smart size\0Lanczos\0Mitchell\0");
+        label_last_control("Resample");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Smart size picks for you: Lanczos when reducing or enlarging a little, edge directed past a doubling. Edge directed follows edges instead of averaging across them, which keeps diagonals and curves clean, and is slower. Lanczos is the sharpest for photographs and can ring on hard edges; Mitchell is soft and never rings.");
         ImGui::Text("%d x %d  ->  %d x %d", doc ? doc->width() : 0, doc ? doc->height() : 0, resize_w, resize_h);
         if (ImGui::Button("OK") || enter()) {

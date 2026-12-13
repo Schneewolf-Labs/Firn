@@ -1,4 +1,5 @@
 // Minimal assert-based tests; no framework dependency yet.
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -292,6 +293,24 @@ static void test_selection_clips_commands() {
     CHECK(doc.layer_count() == 2 && doc.layer(1).name == "Raster 1" && doc.active_layer() == 1);
     hist.undo(doc);
     CHECK(doc.layer_count() == 1 && doc.active_layer() == 0);
+
+    // A layer kept for reference arrives hidden, above the active layer,
+    // and leaves the active layer alone; one undo takes it and the edit it
+    // came with away together.
+    {
+        auto with = std::make_unique<PasteLayerCommand>("Fill: answer", Image(4, 1, {7, 7, 7, 255}));
+        with->hidden();
+        std::vector<std::unique_ptr<Command>> parts;
+        parts.push_back(std::make_unique<FillCommand>(0, Color{1, 2, 3, 255}));
+        parts.push_back(std::move(with));
+        hist.run(doc, std::make_unique<CompoundCommand>("Generative Fill", std::move(parts)));
+        CHECK(doc.layer_count() == 2 && doc.layer(1).name == "Fill: answer");
+        CHECK(!doc.layer(1).visible);
+        CHECK(doc.active_layer() == 0);
+        CHECK(doc.layer(0).pixels.get(0, 0).r == 1);
+        hist.undo(doc);
+        CHECK(doc.layer_count() == 1 && doc.active_layer() == 0 && doc.layer(0).pixels.get(0, 0).r != 1);
+    }
 }
 
 static void test_save_formats() {
@@ -870,6 +889,31 @@ static void test_text_and_polyline() {
     CHECK(line.at(10, 2) == 0 && line.at(0, 5) == 255 && line.at(19, 5) == 0);  // round cap reaches x=0
     CHECK(line.at(10, 3) > 0 && line.at(10, 3) < 255);  // antialiased edge
 
+    // Compare the bounded spans against exhaustive nearest-segment
+    // coverage, including clipped edges, crossings and zero-length lines.
+    using Points = std::vector<std::pair<float, float>>;
+    for (const Points& pts : {Points{{2.25f, 4.75f}},
+                             Points{{-3.0f, 37.0f}, {48.0f, -9.0f}, {48.0f, -9.0f}, {2.0f, 1.0f},
+                                    {32.0f, 35.0f}, {4.0f, 35.0f}, {4.0f, -8.0f}}}) {
+        for (bool aa : {false, true}) for (float width : {0.4f, 1.5f, 7.3f, 23.0f}) {
+            const Mask m = mask::polyline(42, 38, pts, width, aa);
+            const float r = std::max(width * 0.5f, 0.5f);
+            for (int y = 0; y < m.height(); ++y) for (int x = 0; x < m.width(); ++x) {
+                const float px = x + 0.5f, py = y + 0.5f;
+                float best = 1e9f;
+                for (size_t i = 0; i < pts.size(); ++i) {
+                    const auto [ax, ay] = pts[i];
+                    const auto [bx, by] = pts[std::min(i + 1, pts.size() - 1)];
+                    const float dx = bx - ax, dy = by - ay, d2 = dx * dx + dy * dy;
+                    const float t = d2 > 0 ? std::clamp(((px - ax) * dx + (py - ay) * dy) / d2, 0.0f, 1.0f) : 0;
+                    best = std::min(best, std::hypot(px - (ax + t * dx), py - (ay + t * dy)));
+                }
+                const float coverage = aa ? std::clamp(r + 0.5f - best, 0.0f, 1.0f) : (best <= r ? 1.0f : 0.0f);
+                CHECK(m.at(x, y) == static_cast<uint8_t>(coverage * 255 + 0.5f));
+            }
+        }
+    }
+
     const char* candidates[] = {"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf"};
     std::shared_ptr<text::Font> font;
     for (const char* c : candidates) if ((font = text::Font::load(c))) break;
@@ -1289,6 +1333,56 @@ static void test_gradient_at_point() {
     g.invert = false;
     g.repeats = 1;
     CHECK(g.at_point(50, 51, 0, 0, 100, 100).r > g.at_point(50, 55, 0, 0, 100, 100).r);
+}
+
+static void test_vector_geometry() {
+    Document doc(80, 60);
+    AddVectorLayerCommand add("Shapes");
+    add.execute(doc);
+    const int index = doc.active_layer();
+    auto shape = vec::make_rectangle(40, 20, 60, 40);
+    shape.fill.kind = vec::PaintStyle::Kind::Solid;
+    shape.fill.color = {208, 18, 40, 255};
+    shape.stroke_width = 4;
+    doc.layer(index).objects.push_back(shape);
+    auto text = vec::make_rectangle(1, 1, 3, 3);
+    text.is_text = true;
+    text.text.size = 16;
+    text.text.baseline = 12;
+    text.text.x = 6;
+    text.text.y = 8;
+    doc.layer(index).objects.push_back(text);
+    doc.rasterize_vector_layer(index);
+    auto check_shape = [&](int x, int y, float stroke) {
+        const Layer& layer = doc.layer(index);
+        CHECK(layer.is_vector() && layer.objects.size() == 2);
+        CHECK(layer.pixels.width() == doc.width() && layer.pixels.height() == doc.height());
+        CHECK(layer.pixels.get(x, y).r == 208 && layer.pixels.get(x, y).a == 255);
+        CHECK(vec::hit_test(layer.objects[0], static_cast<float>(x), static_cast<float>(y), 0));
+        CHECK(layer.objects[0].stroke_width == stroke);
+    };
+    check_shape(50, 30, 4);
+    ResizeCommand resize(40, 30, raster::Filter::Nearest);
+    resize.execute(doc);
+    check_shape(25, 15, 2);
+    const auto& t = doc.layer(index).objects[1].text;
+    CHECK(t.x == 3 && t.y == 4 && t.baseline == 6 && t.size == 8);
+    resize.undo(doc);
+    check_shape(50, 30, 4);
+    ResizeToCommand scale(40, 30, {}, raster::Filter::Nearest, "Upscale");
+    scale.execute(doc);
+    check_shape(25, 15, 2);
+    CropCommand crop({15, 6, 39, 29});
+    crop.execute(doc);
+    check_shape(10, 9, 2);
+    CanvasSizeCommand pad(50, 40, 7, 14, {});
+    pad.execute(doc);
+    check_shape(17, 23, 2);
+    RotateCommand rotate(90, {});
+    rotate.execute(doc);
+    check_shape(17, 17, 2);
+    rotate.undo(doc);
+    check_shape(17, 23, 2);
 }
 
 static void test_vector_core() {
@@ -3880,6 +3974,38 @@ static void test_generate_queue() {
         CHECK(all.get(0, 0).r == 255 && all.get(63, 47).r == 255);
     }
 
+    // Picking from what a hosted model offers. Its lists come from the
+    // service, so they carry entries that are not ratios at all, and a
+    // ratio is only as near as its log distance: 2:1 is as far from square
+    // as 1:2.
+    {
+        const std::vector<std::string> aspects = {"auto", "1:1", "2:3", "3:2", "4:3", "16:9", "9:19.5", "21:9"};
+        CHECK(gen::nearest_aspect(1024, 1024, aspects) == "1:1");
+        CHECK(gen::nearest_aspect(4000, 3000, aspects) == "4:3");
+        CHECK(gen::nearest_aspect(1920, 1080, aspects) == "16:9");
+        CHECK(gen::nearest_aspect(1080, 2340, aspects) == "9:19.5");   // decimals in a ratio
+        CHECK(gen::nearest_aspect(3000, 2000, aspects) == "3:2");
+        CHECK(gen::nearest_aspect(100, 100, {"auto"}).empty());       // nothing usable
+        CHECK(gen::nearest_aspect(0, 100, aspects).empty());
+
+        CHECK(gen::resolution_pixels("512") == 512);
+        CHECK(gen::resolution_pixels("1K") == 1024);
+        CHECK(gen::resolution_pixels("1.5K") == 1536);
+        CHECK(gen::resolution_pixels("4K") == 4096);
+        CHECK(gen::resolution_pixels("high") == 0);
+
+        const std::vector<std::string> res = {"512", "1K", "2K", "4K"};
+        CHECK(gen::resolution_for(500, res) == "512");      // no more than is needed
+        CHECK(gen::resolution_for(1024, res) == "1K");
+        CHECK(gen::resolution_for(1100, res) == "2K");
+        // A big layer is not sent at 4K unless asked: that is several times
+        // the price for detail an edit rarely needs.
+        CHECK(gen::resolution_for(6000, res) == "2K");
+        CHECK(gen::resolution_for(6000, res, 4096) == "4K");
+        CHECK(gen::resolution_for(6000, {"4K"}) == "4K");   // all there is
+        CHECK(gen::resolution_for(800, {}).empty());
+    }
+
     // The window sent for a masked edit. What this is guarding against is a
     // small repair in a large picture arriving as a handful of pixels once
     // the service has resized the whole frame to what the model works at.
@@ -4882,6 +5008,7 @@ int main() {
     test_content_aware_fill();
     test_edge_directed_resample();
     test_gradient_at_point();
+    test_vector_geometry();
     test_vector_core();
     test_history_limit();
     test_brush_texture();

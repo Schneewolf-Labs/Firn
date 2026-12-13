@@ -256,7 +256,9 @@ void PasteLayerCommand::execute(Document& doc) {
     layer->pixels = pixels_;
     layer->depth = depth;
     layer->floating = floating_;
+    layer->visible = !hidden_;
     doc.insert_layer(std::move(layer), index_);
+    if (hidden_) doc.set_active_layer(prev_active_);
 }
 
 void PasteLayerCommand::undo(Document& doc) {
@@ -582,6 +584,38 @@ void GeometryCommand::execute(Document& doc) {
 }
 
 namespace {
+// Keep editable outlines and the display pixels in the same coordinate
+// system. A resized pixel cache alone would snap back on the next edit.
+void render_vectors(Layer& layer, int w, int h) {
+    layer.pixels = Image(w, h, {0, 0, 0, 0});
+    vec::rasterize(layer.objects, layer.pixels);
+}
+
+void resize_vectors(Layer& layer, int w, int h, float sx, float sy) {
+    const float mean = (sx + sy) * 0.5f;  // match LayerStyle::scale for scalar widths
+    for (auto& obj : layer.objects) {
+        obj.transform(sx, 0, 0, sy, 0, 0);
+        obj.stroke_width *= mean;
+        for (auto* paint : {&obj.stroke, &obj.fill}) {
+            paint->pattern_scale *= mean;
+            paint->texture_scale *= mean;
+        }
+        if (obj.is_text) {
+            // transform() anchors text at its baseline. Adjust its size
+            // around that same point so reopening the text editor agrees.
+            obj.text.size *= sy;
+            obj.text.y += obj.text.baseline * (1.0f - sy);
+            obj.text.baseline *= sy;
+        }
+    }
+    render_vectors(layer, w, h);
+}
+
+void offset_vectors(Layer& layer, int w, int h, int dx, int dy) {
+    for (auto& obj : layer.objects) obj.translate(static_cast<float>(dx), static_cast<float>(dy));
+    render_vectors(layer, w, h);
+}
+
 // Fill fully transparent pixels of a Background layer with the fill color.
 void fill_transparent(Image& img, Color fill) {
     uint8_t* p = img.data();
@@ -597,6 +631,7 @@ void CropCommand::transform(const Document::State& in, Document::State& out) {
     for (const Layer& L : in.layers) {
         Layer n = L;
         if (L.is_raster()) n.pixels = raster::crop(L.pixels, r);
+        if (L.is_vector()) offset_vectors(n, out.width, out.height, -r.x0, -r.y0);
         if (L.is_deep()) n.deep = std::make_shared<const Image16>(raster16::crop(*L.deep, r));
         if (L.has_mask()) { Mask m(out.width, out.height); for (int y = 0; y < out.height; ++y) for (int x = 0; x < out.width; ++x) { const int sx = x + r.x0, sy = y + r.y0; m.at(x, y) = (sx >= 0 && sy >= 0 && sx < in.width && sy < in.height) ? L.mask.at(sx, sy) : 255; } n.mask = std::move(m); }
         out.layers.push_back(std::move(n));
@@ -620,6 +655,7 @@ void ResizeCommand::transform(const Document::State& in, Document::State& out) {
         // the image or a halved picture keeps a full-size drop shadow.
         n.style.scale(sx, sy);
         if (L.is_raster()) n.pixels = raster::resample(L.pixels, w_, h_, filter_);
+        if (L.is_vector()) resize_vectors(n, w_, h_, sx, sy);
         if (L.is_deep()) n.deep = std::make_shared<const Image16>(raster16::resample(*L.deep, w_, h_, filter_));
         if (L.has_mask()) { Mask m(w_, h_); raster::resample_mask(L.mask.data(), in.width, in.height, m.data(), w_, h_); n.mask = std::move(m); }
         out.layers.push_back(std::move(n));
@@ -643,6 +679,7 @@ void ResizeToCommand::transform(const Document::State& in, Document::State& out)
         const bool supplied = i < ready_.size() && !ready_[i].empty() &&
                               ready_[i].width() == w_ && ready_[i].height() == h_;
         if (L.is_raster()) n.pixels = supplied ? ready_[i] : raster::resample(L.pixels, w_, h_, fallback_);
+        if (L.is_vector()) resize_vectors(n, w_, h_, sx, sy);
         // A deep layer's own 16-bit pixels are not what the model saw, so
         // they are resampled rather than quietly replaced by an 8-bit answer.
         if (L.is_deep()) n.deep = std::make_shared<const Image16>(raster16::resample(*L.deep, w_, h_, fallback_));
@@ -667,6 +704,7 @@ void CanvasSizeCommand::transform(const Document::State& in, Document::State& ou
             n.pixels = raster::crop(L.pixels, r);
             if (L.background) fill_transparent(n.pixels, fill_);
         }
+        if (L.is_vector()) offset_vectors(n, w_, h_, ox_, oy_);
         if (L.is_deep()) {
             Image16 d = raster16::crop(*L.deep, r);
             if (L.background) { uint16_t* q = d.data(); for (size_t i = 0; i < d.size(); i += 4) if (q[i + 3] == 0) { q[i] = static_cast<uint16_t>(fill_.r * 257); q[i + 1] = static_cast<uint16_t>(fill_.g * 257); q[i + 2] = static_cast<uint16_t>(fill_.b * 257); q[i + 3] = 65535; } }
@@ -751,6 +789,15 @@ void RotateCommand::transform(const Document::State& in, Document::State& out) {
         if (L.is_raster()) {
             n.pixels = quarter ? raster::rotate_quarter(L.pixels, q) : raster::rotate(L.pixels, d);
             if (!quarter && L.background) fill_transparent(n.pixels, fill_);
+        }
+        if (L.is_vector()) {
+            const float rad = d * 3.14159265358979f / 180.0f;
+            const float c = quarter ? std::round(std::cos(rad)) : std::cos(rad);
+            const float s = quarter ? std::round(std::sin(rad)) : std::sin(rad);
+            const float tx = (out.width - c * in.width + s * in.height) * 0.5f;
+            const float ty = (out.height - s * in.width - c * in.height) * 0.5f;
+            for (auto& obj : n.objects) obj.transform(c, -s, s, c, tx, ty);
+            render_vectors(n, out.width, out.height);
         }
         if (L.is_deep()) {
             Image16 dd = quarter ? raster16::rotate_quarter(*L.deep, q) : raster16::rotate(*L.deep, d);

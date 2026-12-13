@@ -54,10 +54,9 @@ std::string draw_object(App& app, const Value& p, firn::vec::Object o, bool* ok)
     if (p.get("target").as_string("raster") == "vector") {
         if (!layer.is_vector()) return fail(ok, "target vector requires an active vector layer; use layer.new_vector");
         if (app.doc->has_selection()) return fail(ok, "vector drawing does not clip to raster selections; use select.none or target raster");
-        auto objects = layer.objects;
-        const int index = static_cast<int>(objects.size());
-        objects.push_back(o);
-        app.run(std::make_unique<firn::VectorEditCommand>(app.active_layer(), o.name, std::move(objects)));
+        const int index = static_cast<int>(layer.objects.size());
+        const std::string name = o.name;
+        app.add_vector_object(std::move(o), name, false);
         return result(app, "vector", index);
     }
     if (!layer.is_raster()) return fail(ok, "target raster requires an active raster layer");

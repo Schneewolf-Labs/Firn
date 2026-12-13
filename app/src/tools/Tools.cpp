@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "App.h"
+#include "UiSnapshot.h"
 #include "tools/ToolState.h"
 #include "firn/adjust.h"
 #include "firn/commands.h"
@@ -1418,19 +1419,74 @@ public:
             in.dl->AddRectFilled(ImVec2(p.x - 3, p.y - 3), ImVec2(p.x + 3, p.y + 3), IM_COL32(255, 255, 255, 255));
             in.dl->AddRect(ImVec2(p.x - 3, p.y - 3), ImVec2(p.x + 3, p.y + 3), IM_COL32(0, 0, 0, 255));
         }
-        // Enter applies while the tool is active.
-        if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) app.crop_to(app.crop_rect);
+        // Enter applies while the tool is active -- but not the Enter that
+        // confirms a number typed into the options bar, which would crop the
+        // moment the value went in.
+        if (!ImGui::GetIO().WantTextInput && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)))
+            app.crop_to(app.crop_rect);
     }
     void draw_options(App& app) override {
+        // The rectangle as numbers that can be typed over. With no rectangle
+        // yet the fields start from the whole image, so typing one size is
+        // enough to get a rectangle of that size in the corner.
+        const auto& style = ImGui::GetStyle();
+        const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+        auto room_for = [&](float width) {
+            return ImGui::GetItemRectMax().x + style.ItemSpacing.x + width <= right;
+        };
+        if (app.doc) {
+            const int w = app.doc->width(), h = app.doc->height();
+            const raster::Rect r = app.crop_rect.empty() ? raster::Rect{0, 0, w, h} : app.crop_rect;
+            int x = r.x0, y = r.y0, rw = r.x1 - r.x0, rh = r.y1 - r.y0;
+            // Labels in front, the way the numbers are read: "X 10", not "10 X".
+            const float field_width = ImGui::CalcTextSize("30000").x + 2 * (style.FramePadding.x +
+                                      ImGui::GetFrameHeight() + style.ItemInnerSpacing.x);
+            auto field = [&](const char* label, int* v, bool first = false) {
+                if (!first && room_for(ImGui::CalcTextSize(label).x + style.ItemSpacing.x + field_width)) ImGui::SameLine();
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(label);
+                ImGui::SameLine();
+                ImGui::PushID(label);
+                ImGui::SetNextItemWidth(field_width);
+                const bool changed = ImGui::InputInt("##v", v);
+                // InputInt ends with its two step buttons. Label the field
+                // itself so a click in the middle never increments it.
+                label_control(ImGui::GetID("##v"), label);
+                ImGui::PopID();
+                return changed;
+            };
+            // A position moves the rectangle and keeps its size; a size grows
+            // it from the top-left corner. Either is held inside the image.
+            bool moved = field("X", &x, true);
+            moved |= field("Y", &y);
+            bool sized = field("W", &rw);
+            sized |= field("H", &rh);
+            if (moved || sized) {
+                rw = std::clamp(rw, 1, w); rh = std::clamp(rh, 1, h);
+                if (sized) { x = std::clamp(x, 0, w - 1); y = std::clamp(y, 0, h - 1); rw = std::min(rw, w - x); rh = std::min(rh, h - y); }
+                else { x = std::clamp(x, 0, w - rw); y = std::clamp(y, 0, h - rh); }
+                app.crop_rect = {x, y, x + rw, y + rh};
+            }
+            const float buttons = ImGui::CalcTextSize("ApplySelectionClear").x +
+                                  6 * style.FramePadding.x + 2 * style.ItemSpacing.x;
+            if (room_for(buttons)) ImGui::SameLine();
+        }
         const raster::Rect& r = app.crop_rect;
-        if (r.empty()) ImGui::TextUnformatted("Drag a rectangle; its edges adjust it, a double-click inside crops.");
-        else ImGui::Text("%d, %d  %d x %d", r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
+        ImGui::BeginDisabled(r.empty());
+        if (ImGui::SmallButton("Apply")) app.crop_to(r);
+        ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::SmallButton("Apply") && !r.empty()) app.crop_to(r);
+        ImGui::BeginDisabled(!app.doc || !app.doc->has_selection());
+        if (ImGui::SmallButton("Selection")) app.crop_rect = app.doc->selection().bounds();
+        ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::SmallButton("Selection") && app.doc && app.doc->has_selection()) app.crop_rect = app.doc->selection().bounds();
-        ImGui::SameLine();
+        ImGui::BeginDisabled(r.empty());
         if (ImGui::SmallButton("Clear")) app.crop_rect = {};
+        ImGui::EndDisabled();
+        if (r.empty()) {
+            const char* hint = "Drag a rectangle or type its size.";
+            if (room_for(ImGui::CalcTextSize(hint).x)) { ImGui::SameLine(); ImGui::TextDisabled("%s", hint); }
+        }
     }
 
 private:

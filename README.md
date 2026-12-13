@@ -10,9 +10,8 @@
 
 Firn is a desktop raster editor for Linux, Windows and macOS. It brings back
 the workflow of the classic 2004 paint program it grew out of, rebuilt from
-scratch in modern C++ with none of the weight: it starts instantly, stays
-responsive on large images, and every single thing it can do has a name you
-can call from a script.
+scratch in modern C++ with none of the weight: it starts quickly, stays
+responsive on large images, and exposes its editing commands to scripts.
 
 ![Firn editing a photograph](docs/screenshot.jpg)
 
@@ -57,19 +56,28 @@ Packages for every release are on the
 
 The full tour is in [docs/TOOLS.md](docs/TOOLS.md).
 
-## Scriptable to the last menu item
+## From the desktop, a shell or an agent
 
-Everything the interface can do is also a named action with typed parameters.
-The same registry drives the menus, the command line and the socket, so there
-is no second-class automation path.
+Drop an image onto Firn or start with **New image**, **Open image** or
+**Paste as new image**. Press **Ctrl+K** (**Cmd+K** on macOS) to search
+both tools and menu commands. Try `Crop`, `New Raster Layer` or `Gaussian Blur`.
+Use the arrow keys to choose a match and Enter to run it.
+
+From a shell, start the editor, resize a photo and write a copy.
+You can keep working in that same window with the mouse.
 
 ```sh
-firn-cli --launch photo.jpg state
-firn-cli do image.resize '{"width":1600,"filter":"lanczos"}'
-firn-cli do select.ellipse '{"x0":980,"y0":560,"x1":1200,"y1":740,"feather":4}'
-firn-cli do edit.content_aware_fill '{}'
-firn-cli do file.save_as '{"path":"out.png"}'
+firn-cli --launch samples/luca.jpg
+firn-cli list resize
+firn-cli do image.resize width=800 filter=lanczos
+firn-cli do file.save_copy path=preview.png
+firn-cli state
 ```
+
+In a source build, use `build/tools/firn-cli`. Save a Copy keeps the
+working document's path and unsaved edits. One dimension keeps the
+original proportions. Specify both to set an exact size. For example,
+`firn-cli do image.resize '{"width":800,"height":600}'` also accepts JSON.
 
 It draws, too. `draw.rectangle`, `draw.ellipse`, `draw.polygon` and
 `draw.path` place shapes as editable vector objects or rasterize them,
@@ -77,8 +85,9 @@ It draws, too. `draw.rectangle`, `draw.ellipse`, `draw.polygon` and
 atomically as one undo step that rolls back if any part of it is refused.
 `samples/api-cat.json` draws a complete editable picture in one call.
 
-`firn-cli describe` prints the entire API as JSON Schema, which is enough for
-a language model to operate Firn without being taught anything else.
+`firn-cli describe` prints the entire API as JSON Schema, including
+parameter types and defaults. For a dialog, `firn-cli ui` lists visible
+controls and `firn-cli click "New image"` presses a button by label.
 [docs/API-reference.md](docs/API-reference.md) is the generated manual, and
 [docs/API.md](docs/API.md) covers the command line, the socket and running
 the original program's `.PspScript` files.
@@ -87,8 +96,8 @@ Agents can drive it directly: `scripts/firn_mcp.py` is an MCP server
 (Python standard library only) that puts the same actions behind four tools,
 `describe`, `do`, `state` and `screenshot`, the last returning the window as
 an image so a model can see what it did. It starts
-its own private, headless Firn on first use and stops it when the session
-ends. `claude mcp add firn -- python3 /path/to/Firn/scripts/firn_mcp.py`
+its own private Firn on first use and stops it when the session
+ends. On Linux, use `--headless` for a private virtual display. `claude mcp add firn -- python3 /path/to/Firn/scripts/firn_mcp.py`
 sets it up for Claude Code; [docs/API.md](docs/API.md#mcp-server) has the
 rest.
 

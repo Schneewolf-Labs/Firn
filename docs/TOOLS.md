@@ -5,6 +5,14 @@ Single-key shortcuts match the original program's where one exists.
 
 ## Shortcuts
 
+Press **Ctrl+K** to search menu commands and tools together, or use
+**Find command or tool** on the toolbar. Enter a few letters, move with
+Up and Down, then press Enter. Escape dismisses the search. Unavailable
+commands stay visible so you can find them before opening a document.
+
+In Text Entry, Enter starts another line and **Ctrl+Enter** applies the text.
+Use Command in place of Ctrl on macOS.
+
 | Key | Tool | Key | Tool |
 | --- | --- | --- | --- |
 | A | Pan | F | Flood Fill |
@@ -68,6 +76,15 @@ Every pixel command and every painting tool is confined to the current
 selection. Selections can be saved into the file and loaded back.
 
 ## Layers
+
+Use **Collapse objects** in the Layers palette to see the whole layer stack
+when a drawing contains many shapes. **Expand objects** shows all the
+shapes again. The arrow beside a vector layer toggles just that layer.
+This only changes the palette view.
+
+Save the editable project as `.ora`. Choose **File > Save a Copy** to
+export a PNG or JPEG while keeping the project open. The next **Save**
+still writes to the project.
 
 Layers can be grouped (Layers > New Layer Group) and carry masks (Layers >
 New Mask Layer); press Edit next to a mask to paint on it in grayscale with

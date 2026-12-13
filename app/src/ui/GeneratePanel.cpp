@@ -119,6 +119,7 @@ void draw_generate_panel(App& app) {
     if (!app.config.generate_url.empty() && app.config.generate_url != g.asked_url && !g.asking) refresh_capabilities(app, g);
     collect_capabilities(app, g);
 
+    g.frame_visible = false;
     if (!ImGui::Begin("Generate")) { ImGui::End(); return; }
     app.config.right_palette = "Generate";
 
@@ -181,12 +182,19 @@ void draw_generate_panel(App& app) {
         ImGui::SetTooltip("A new layer from the prompt alone.");
     ImGui::SameLine();
     if (ImGui::GetContentRegionAvail().x < 110) ImGui::NewLine();
-    ImGui::BeginDisabled(busy || !has_layer || !has_selection || !g.caps.takes_mask);
+    // A model with no mask can still fill: it is told what to do with a
+    // window of the picture, and the answer is composited back through the
+    // selection. Told what to do, it has to be told something.
+    if (!g.caps.takes_mask && g.caps.takes_refs) app.generate_instruct = true;
+    const bool can_fill = g.caps.takes_mask || g.caps.takes_refs;
+    const bool fill_needs_words = app.generate_instruct && g.caps.takes_refs;
+    ImGui::BeginDisabled(busy || !has_layer || !has_selection || !can_fill || (fill_needs_words && !have_prompt));
     const bool fill = ImGui::Button("Fill");
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip(g.caps.takes_mask ? "Replace the selection, leaving the rest of the picture alone."
-                                            : "This model does not take a mask.");
+        ImGui::SetTooltip(!can_fill ? "This model takes neither a mask nor a picture to edit."
+                          : fill_needs_words && !have_prompt ? "Say what to do with the selection: \"remove the dog\"."
+                          : "Replace the selection, leaving the rest of the picture alone.");
     ImGui::SameLine();
     if (ImGui::GetContentRegionAvail().x < 90) ImGui::NewLine();
     ImGui::BeginDisabled(busy || !has_layer || !have_prompt || !g.caps.takes_refs);
@@ -230,23 +238,29 @@ void draw_generate_panel(App& app) {
         ImGui::SetNextItemWidth(half);
         if (ImGui::InputInt("##h", &g.height, 0)) { g.height = snap_size(g.height, g.caps, false); g.size_touched = true; }
 
-        row("Steps");
-        ImGui::DragInt("##steps", &g.steps, 0.2f, 1, 100);
-        row("Guidance");
-        ImGui::DragFloat("##cfg", &g.cfg, 0.05f, 1.0f, 20.0f, "%.1f");
+        // A hosted model takes none of the diffusion knobs, so they are not
+        // offered rather than offered and ignored.
+        if (g.caps.sampling) {
+            row("Steps");
+            ImGui::DragInt("##steps", &g.steps, 0.2f, 1, 100);
+            row("Guidance");
+            ImGui::DragFloat("##cfg", &g.cfg, 0.05f, 1.0f, 20.0f, "%.1f");
+        }
 
         // A seed of -1 is a fresh picture every time; pinning one is how a
         // prompt is refined without the composition moving underneath it.
-        row("Seed");
-        if (g.seed < 0) {
-            if (ImGui::Button("Random each time", ImVec2(-FLT_MIN, 0))) g.seed = 0;
-        } else {
-            int seed = static_cast<int>(g.seed);
-            const float btn = ImGui::CalcTextSize("Unpin").x + ImGui::GetStyle().FramePadding.x * 2.0f;
-            ImGui::SetNextItemWidth(std::max(40.0f, ImGui::GetContentRegionAvail().x - btn - 6.0f));
-            if (ImGui::InputInt("##seed", &seed, 0)) g.seed = std::max(0, seed);
-            ImGui::SameLine(0, 6);
-            if (ImGui::Button("Unpin")) g.seed = -1;
+        if (g.caps.takes_seed) {
+            row("Seed");
+            if (g.seed < 0) {
+                if (ImGui::Button("Random each time", ImVec2(-FLT_MIN, 0))) g.seed = 0;
+            } else {
+                int seed = static_cast<int>(g.seed);
+                const float btn = ImGui::CalcTextSize("Unpin").x + ImGui::GetStyle().FramePadding.x * 2.0f;
+                ImGui::SetNextItemWidth(std::max(40.0f, ImGui::GetContentRegionAvail().x - btn - 6.0f));
+                if (ImGui::InputInt("##seed", &seed, 0)) g.seed = std::max(0, seed);
+                ImGui::SameLine(0, 6);
+                if (ImGui::Button("Unpin")) g.seed = -1;
+            }
         }
         ImGui::EndTable();
     }
@@ -254,12 +268,14 @@ void draw_generate_panel(App& app) {
     // the rest of the settings rather than beside the buttons.
     if (has_selection) {
         ImGui::SeparatorText("Fill");
-        ImGui::BeginDisabled(!g.caps.takes_refs);
+        ImGui::BeginDisabled(!g.caps.takes_refs || !g.caps.takes_mask);
         if (ImGui::Checkbox("By instruction", &app.generate_instruct) && !g.caps.takes_refs)
             app.generate_instruct = false;
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip(g.caps.takes_refs
+            ImGui::SetTooltip(!g.caps.takes_mask
+                ? "This model takes no mask, so it is always told what to do\n(\"remove the dog\") and the answer is kept only inside the selection."
+                : g.caps.takes_refs
                 ? "On: say what to do (\"remove the dog\"). A model that edits by instruction\nunderstands this far better. Off: say what should be there, through a mask."
                 : "This model does not take a reference image, so it has to be told\nwhat should be there rather than what to do.");
         ImGui::SetNextItemWidth(110);
@@ -276,9 +292,23 @@ void draw_generate_panel(App& app) {
         // What is actually sent, which is the thing that makes a small repair
         // in a large picture work at all.
         if (app.doc && app.active_is_raster()) {
-            const firn::Image& px = app.doc->layer(static_cast<size_t>(app.active_layer())).pixels;
-            const gen::Window w = gen::context_window(app.doc->selection(), px.width(), px.height(), app.generate_context);
-            ImGui::TextDisabled("Sends %dx%d of the picture at %dx%d", w.box.x1 - w.box.x0, w.box.y1 - w.box.y0, w.width, w.height);
+            if (g.frame_doc != app.doc.get() || g.frame_selection != app.doc->selection_revision() ||
+                g.frame_doc_w != app.doc->width() || g.frame_doc_h != app.doc->height() ||
+                g.frame_layer != app.active_layer() || g.frame_target != app.generate_context) {
+                const firn::Image& px = app.doc->layer(static_cast<size_t>(app.active_layer())).pixels;
+                const gen::Window w = gen::context_window(app.doc->selection(), px.width(), px.height(), app.generate_context);
+                g.frame = w.box;
+                g.frame_w = w.width;
+                g.frame_h = w.height;
+                g.frame_doc = app.doc.get();
+                g.frame_selection = app.doc->selection_revision();
+                g.frame_doc_w = app.doc->width();
+                g.frame_doc_h = app.doc->height();
+                g.frame_layer = app.active_layer();
+                g.frame_target = app.generate_context;
+            }
+            g.frame_visible = can_fill;
+            ImGui::TextDisabled("Sends %dx%d of the picture at %dx%d", g.frame.x1 - g.frame.x0, g.frame.y1 - g.frame.y0, g.frame_w, g.frame_h);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("A window around the selection, not the whole layer: that is what\nkeeps a small repair in a big picture at full resolution.");
         }
@@ -293,7 +323,7 @@ void draw_generate_panel(App& app) {
     }
     ImGui::EndDisabled();
 
-    if (ImGui::TreeNode("More")) {
+    if (g.caps.sampling && ImGui::TreeNode("More")) {
         ImGui::TextUnformatted("Negative prompt");
         ImGui::InputTextMultiline("##negative", g.negative, sizeof g.negative,
                                   ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 2.0f));

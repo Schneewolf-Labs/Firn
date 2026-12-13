@@ -641,6 +641,22 @@ docs/    notes on the original: command inventory, module mapping, FORMAT.md
   The address lives in `Config::generate_url` and is empty by default: a
   request tells a server someone here is running Firn, the same reasoning as
   the update check.
+- **Hosted models through OpenRouter** (`app/src/OpenRouter.cpp`): a server
+  entry `openrouter:<model id>` is routed there by every function in
+  `GenerateBackend.cpp`, so nothing else reads the difference. One
+  synchronous `POST /api/v1/images` per picture; what a model takes is read
+  from the public `GET /api/v1/images/models` (`supported_parameters`:
+  aspect ratios, resolution classes, `input_references` max, seed) into
+  `Capabilities`, and `gen::nearest_aspect` / `gen::resolution_for` pick the
+  shape, capped at 2K so a big layer is not billed at 4K. **None of these
+  models takes a mask**: every picture goes in `input_references` and Fill
+  depends entirely on `composite_into` -- Gemini's first answer moved the
+  area it was told to leave alone by up to 122 levels. **The key never goes
+  on a command line**: `OPENROUTER_API_KEY` first, else a 0600 file in the
+  config folder, handed to curl through a private header file
+  (`detail::post_json`'s `bearer`). There is no cancel once a request is
+  sent, so the backend clears `cancellable` and the job modal follows it.
+  Each request costs money; `usage.cost` goes on the status line.
 - Add a test in `tests/test_core.cpp` for every new raster op or command.
 
 ## macOS

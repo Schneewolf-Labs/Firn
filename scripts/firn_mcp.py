@@ -6,7 +6,7 @@ editor through its action API (docs/API.md).
 
 Speaks JSON-RPC 2.0 over stdio (one message per line) and offers four tools:
 
-    describe(action?, legacy?)   the action catalogue, or one action's full schema
+    describe(action?, query?, legacy?)   search the catalogue, or get one full schema
     do(action, args?)            run one action; Firn's JSON reply, or an error
     state()                      what is open, as JSON
     screenshot()                 the window as a PNG image
@@ -22,7 +22,7 @@ SIGHUP it asks Firn to quit, then stops it and Xvfb by PID if they linger.
                     left running on exit); if nothing listens, start one there
     --display :N    run Firn on this existing X display rather than Xvfb
     --headless      always use a private Xvfb, even when DISPLAY is set
-    --firn PATH     the firn binary (also FIRN_BIN; default: PATH, then build/)
+    --firn PATH     the firn binary (also FIRN_BIN, then packaged binary, PATH or build/)
     --generate-server NAME|URL   an image model server to offer (repeatable;
                     the first becomes the active one)
     --generate-url NAME_OR_URL   which server is active
@@ -41,6 +41,7 @@ server talks to Firn's driver socket itself (drive.open_socket), so it needs
 neither firn-cli nor anything beyond python3.
 """
 import argparse, base64, json, os, queue, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse
+from contextlib import contextmanager
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import drive  # noqa: E402
@@ -67,12 +68,14 @@ TOOLS = [
             "List what Firn, a raster image editor, can do. With no arguments: every action's name and "
             "one-line summary, grouped by prefix (file, edit, image, layer, select, draw, generate, ...), "
             "plus the coordinate system and the actions allowed inside app.batch. With `action`: that "
-            "action's full JSON Schema (input_schema), defaults and examples. Call this before the `do` "
+            "action's full JSON Schema (input_schema), defaults and examples. Use `query` to filter "
+            "the catalogue by name or summary. Call this before the `do` "
             "tool, and fetch an action's schema before calling it: unknown or mistyped fields are rejected."),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {"type": "string", "description": "A dotted action name, e.g. draw.rectangle. Omit for the catalogue."},
+                "query": {"type": "string", "description": "Case-insensitive substring of an action name or summary. Omit action."},
                 "legacy": {"type": "boolean", "description": "Also list the original program's unschematized "
                            "command names, which the `do` tool accepts too. Prefer the typed actions.", "default": False},
             },
@@ -89,7 +92,8 @@ TOOLS = [
             "should succeed or fail together and undo as one step, use app.batch with "
             "{\"name\": ..., \"actions\": [{\"action\": ..., \"params\": {...}}, ...]} (only batch_safe "
             "actions). generate.* and image.upscale return only when the model's answer is in the "
-            "document, which can take minutes; the reply itself means it finished. Save with file.save_as {\"path\": ...}; .ora keeps everything, .png flattens. "
+            "document, which can take minutes. Save the project with file.save_as {\"path\": ...} using .ora. "
+            "Use file.save_copy for a flat .png preview while keeping the project active. "
             "A refused action comes back as an error with Firn's message."),
         "inputSchema": {
             "type": "object",
@@ -105,7 +109,8 @@ TOOLS = [
     {
         "name": "state",
         "description": (
-            "Firn's current state as JSON: the active tool, how many documents are open, and for the current "
+            "Firn's current state as JSON: active tool, open_documents with IDs for file.activate, window size, "
+            "busy flag, job progress and for the current "
             "image its size, zoom, selection, undo history position, active layer and the full layer list "
             "(index 0 is the bottom)."),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -125,9 +130,9 @@ TOOL_NAMES = {t["name"] for t in TOOLS}
 INSTRUCTIONS = (
     "Firn is a layered raster image editor. Start with the `describe` tool to see its actions, then "
     "`do` to run them (file.new makes an image). `state` reports the layers; `screenshot` shows the "
-    "window. "
-    "The editor runs privately for this session and closes when the session ends, so save work with "
-    "file.save_as before finishing.")
+    "window. For work in a dialog, use `do` with app.ui to find visible controls, app.click with "
+    "an exact label and optional window, app.type for focused text, and app.key for shortcuts. "
+    "Use file.activate with an ID from state.open_documents to switch images.")
 
 GENERATE_NOTE = (
     " generate.image, generate.edit, generate.fill and image.upscale send the picture to an image model "
@@ -137,10 +142,17 @@ GENERATE_NOTE = (
     "from the window is still working: wait and try again.")
 
 
-def instructions(servers, active):
+def instructions(servers, active, shared=False):
     """What the agent is told at initialize: the basics, and the image model
     servers by name only (an address can carry a key)."""
-    text = INSTRUCTIONS
+    if shared:
+        return INSTRUCTIONS + (
+            " This editor may be shared with a person or other clients. Check state before editing "
+            "and preserve existing work. An attached window stays open, but one started by this "
+            "server closes on exit. Use generate.server to inspect the window's image model servers.")
+    text = INSTRUCTIONS + (
+        " The editor runs privately for this session and closes when the session ends, so save work "
+        "with file.save_as before finishing.")
     if servers:
         names = ", ".join(f"{name} (active)" if url == active else name for name, url in servers)
         text += (f" Image model servers configured: {names}. generate.server {{\"name\": ...}} switches "
@@ -249,10 +261,14 @@ def config_text(servers, active):
 
 
 def find_firn(explicit):
-    """The firn binary: --firn, FIRN_BIN, PATH, then a build beside this script."""
+    """Prefer explicit overrides, then the packaged sibling, PATH or a source build."""
     for candidate in (explicit, os.environ.get("FIRN_BIN")):
         if candidate:
             return candidate
+    if os.path.basename(drive.ROOT) == "firn" and os.path.basename(os.path.dirname(drive.ROOT)) == "share":
+        installed = os.path.abspath(os.path.join(drive.ROOT, "..", "..", "bin", "firn.exe" if drive.WINDOWS else "firn"))
+        if os.path.isfile(installed):
+            return installed
     on_path = shutil.which("firn")
     if on_path:
         return on_path
@@ -309,6 +325,7 @@ class Firn:
         self.session = None   # private temp folder: socket, config, log, screenshots
         self.sock_path = opts.socket
         self.owned = False    # started by us, so ours to stop
+        self.attached = False
         self.proc = None
         self.xvfb = None
         self.conn = None
@@ -330,9 +347,14 @@ class Firn:
             self.session = tempfile.mkdtemp(prefix="firn-mcp-")
             if not self.sock_path:
                 self.sock_path = os.path.join(self.session, "drive.sock")
-        if self.opts.socket and self._try_connect():
-            log(f"attached to the Firn already on {self.sock_path}")
-            return
+        if self.opts.socket or self.owned:
+            if self._try_connect():
+                if not self.owned and not self.attached:
+                    log(f"attached to the Firn already on {self.sock_path}")
+                    self.attached = True
+                return
+            if self.attached or self.owned:
+                raise FirnError("cannot reconnect to the shared Firn window")
         self._launch()
 
     def _try_connect(self):
@@ -472,9 +494,21 @@ class Firn:
         text = reply.decode("utf-8", "replace")
         return text[3:] if text.startswith("ok ") else text
 
-    def call(self, line):
+    @contextmanager
+    def connection(self):
+        # The driver serves one connection at a time. Release an explicit
+        # socket between tools so a shell can take a turn on the same image.
         with self.lock:
             self.ensure()
+            try:
+                yield
+            finally:
+                if self.opts.socket and self.conn is not None:
+                    self.conn.close()
+                    self.conn = None
+
+    def call(self, line):
+        with self.connection():
             return self._exchange(line)
 
     def action(self, name, args):
@@ -491,11 +525,10 @@ class Firn:
         try:
             return json.loads(payload)
         except ValueError:
-            return payload   # a driver reply that is not JSON (app.screenshot's state line)
+            return payload   # older drivers sometimes reply with a state line
 
     def screenshot(self):
-        with self.lock:
-            self.ensure()
+        with self.connection():
             self.shots += 1
             path = os.path.join(self.session, f"shot-{self.shots}.png")
             try:
@@ -516,7 +549,7 @@ class Firn:
         return data
 
 
-def describe(firn, action=None, legacy=False):
+def describe(firn, action=None, legacy=False, query=""):
     if action:
         reply = firn.action("app.describe", {"name": action})
         found = reply.get("actions") or [] if isinstance(reply, dict) else []
@@ -524,15 +557,17 @@ def describe(firn, action=None, legacy=False):
             raise FirnError(f"no action named {action}")
         return found[0]
     full = firn.action("app.describe", {})
+    matches = [a for a in full.get("actions", [])
+               if query.casefold() in (a["name"] + " " + a.get("summary", "")).casefold()]
     groups = {}
-    for a in full.get("actions", []):
+    for a in matches:
         groups.setdefault(a["name"].split(".")[0], []).append({"name": a["name"], "summary": a.get("summary", "")})
     out = {
         "firn": full.get("firn"),
         "version": full.get("version"),
         "coordinate_system": full.get("coordinate_system"),
         "actions": groups,
-        "batch_safe": [a["name"] for a in full.get("actions", []) if a.get("batch_safe")],
+        "batch_safe": [a["name"] for a in matches if a.get("batch_safe")],
         "tools": full.get("tools", []),
         "next": "the `describe` tool with {\"action\": NAME} gives that action's input_schema; run it with `do`.",
     }
@@ -562,7 +597,10 @@ def call_tool(firn, name, args):
             action = args.get("action")
             if action is not None and not isinstance(action, str):
                 return text_result("action must be a string", error=True)
-            return text_result(describe(firn, action, bool(args.get("legacy"))))
+            query = args.get("query", "")
+            if not isinstance(query, str) or (query and action):
+                return text_result("query must be a string and cannot be combined with action", error=True)
+            return text_result(describe(firn, action, bool(args.get("legacy")), query))
         if name == "do":
             action, params = args.get("action"), args.get("args", {})
             if not isinstance(action, str) or not action:
@@ -631,7 +669,8 @@ class Server:
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "firn", "title": "Firn image editor", "version": SERVER_VERSION},
-                "instructions": instructions(self.firn.opts.servers, self.firn.opts.active_server),
+                "instructions": instructions(self.firn.opts.servers, self.firn.opts.active_server,
+                                             bool(self.firn.opts.socket)),
             })
         elif method == "ping":
             self.reply(rid, {})

@@ -197,7 +197,7 @@ struct App {
 
     // Dialog state
     FileDialog file_dialog;
-    enum class PendingFileOp { None, Open, SaveAs, LoadSelection, SaveSelection, LoadPalette, SavePalette, SavePdf, LoadSwatches, SaveSwatches, LoadProfile, ImportTheme, ExportTheme, ExportTube };
+    enum class PendingFileOp { None, Open, SaveAs, SaveCopy, LoadSelection, SaveSelection, LoadPalette, SavePalette, SavePdf, LoadSwatches, SaveSwatches, LoadProfile, ImportTheme, ExportTheme, ExportTube };
     PendingFileOp file_op = PendingFileOp::None;
     bool closing_all = false;          // File > Close All is working through the stack
     int pending_close_after_save = -1; // close this document once its Save As finishes
@@ -307,7 +307,8 @@ struct App {
     bool show_about_dialog = false;
     bool show_shortcuts_dialog = false;
     void draw_shortcuts_dialog();       // Help > Keyboard Shortcuts (app/src/ui/About.cpp)
-    GLuint about_tex = 0;               // the icon, uploaded when the About window first opens
+    GLuint about_tex = 0;               // the icon shared by Welcome and About
+    void ensure_icon_texture();
     std::string about_gl;               // renderer and version strings, read once
     void draw_about_dialog();           // app/src/ui/About.cpp
     // Themes (app/src/ui/Theme.h, ThemeEditor.cpp): built-ins plus the
@@ -360,6 +361,7 @@ struct App {
     bool show_jpeg_dialog = false;
     int jpeg_quality = 90;
     std::string pending_jpeg_path;
+    bool pending_jpeg_copy = false;
     bool show_resize_dialog = false;
     bool show_canvas_dialog = false;
     bool show_rotate_dialog = false;
@@ -498,7 +500,7 @@ struct App {
     void ensure_patterns();
     // Object editing
     int vector_layer_for_edit(bool create);   // active vector layer, or a new one; -1 when none
-    void add_vector_object(firn::vec::Object o, const std::string& name);   // onto vector_layer_for_edit(true), selected
+    void add_vector_object(firn::vec::Object o, const std::string& name, bool select = true);
     std::vector<firn::vec::Object> shape_objects(float x0, float y0, float x1, float y1) const;   // preset shape(s) for a drag rect, unstyled
     void apply_object_style(firn::vec::Object& o, bool stroke, bool fill, ImGuiMouseButton button) const;
     std::vector<size_t> selected_objects() const;     // indices into the active vector layer
@@ -615,16 +617,18 @@ struct App {
     // Background layer, which is what the original's Transparent box does.
     void new_document(int w, int h, firn::Color fill = {255, 255, 255, 255}, bool vector = false, int bits = 8);
     bool open_document(const std::string& path);
-    bool save_document(const std::string& path);
+    bool prepare_save(const std::string& path, bool copy);
+    bool save_document(const std::string& path, bool copy = false, int quality = 0);
     // The same save with the writing on a worker thread, for the places a
     // person is sitting there waiting: File > Save and Save As. Every other
     // caller (scripts, the driver, the close prompt) stays synchronous,
     // because they act on the result immediately.
-    void save_document_async(const std::string& path);
+    void save_document_async(const std::string& path, bool copy = false);
     void open_document_async(const std::string& path);
-    void after_saved(const std::string& path);
+    void after_saved(const std::string& path, bool copy);
     void request_open();
     void request_save_as();
+    void request_save_copy();
     void save();  // to doc_path, or Save As when there is none
     void run(std::unique_ptr<firn::Command> cmd);       // execute and record
     void commit(std::unique_ptr<firn::Command> cmd);    // record an already-applied edit

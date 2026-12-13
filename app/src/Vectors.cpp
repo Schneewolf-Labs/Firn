@@ -268,15 +268,25 @@ std::vector<vec::Object> App::shape_objects(float x0, float y0, float x1, float 
     return out;
 }
 
-void App::add_vector_object(vec::Object o, const std::string& name) {
+void App::add_vector_object(vec::Object o, const std::string& name, bool select) {
     const int layer = vector_layer_for_edit(true);
     if (layer < 0) return;
     Layer& L = doc->layer(layer);
     std::vector<vec::Object> before = L.objects;
-    for (vec::Object& e : L.objects) e.selected = false;
-    o.selected = true;
+    if (select) {
+        for (vec::Object& e : L.objects) e.selected = false;
+        o.selected = true;
+    }
     L.objects.push_back(std::move(o));
-    objects_changed(name.c_str(), std::move(before));
+    // Objects composite bottom first. Appending at the top leaves every
+    // earlier object intact. Undo and redo still replay the full list.
+    if (L.pixels.width() == doc->width() && L.pixels.height() == doc->height()) {
+        vec::rasterize({L.objects.back()}, L.pixels);
+        doc->touch();
+    } else {
+        doc->rasterize_vector_layer(layer);
+    }
+    commit(std::make_unique<VectorEditCommand>(layer, name, std::move(before), L.objects));
 }
 
 std::vector<size_t> App::selected_objects() const {

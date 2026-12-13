@@ -9,7 +9,7 @@ namespace fs = std::filesystem;
 
 std::string Config::server_name_for(const std::string& url) {
     std::string s = url;
-    for (const char* scheme : {"http://", "https://"})
+    for (const char* scheme : {"http://", "https://", "openrouter:"})
         if (s.compare(0, std::string(scheme).size(), scheme) == 0) { s = s.substr(std::string(scheme).size()); break; }
     while (!s.empty() && (s.back() == '/' || s.back() == ' ')) s.pop_back();
     // A name is stored before a bar, so it cannot contain one.

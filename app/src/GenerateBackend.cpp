@@ -4,6 +4,8 @@
 // files rather than the command line, which a megabyte of base64 would
 // overflow on every platform.
 #include "GenerateBackend.h"
+#include "GenerateHttp.h"
+#include "OpenRouter.h"
 
 #include <chrono>
 #include <cstdio>
@@ -12,6 +14,12 @@
 #include <fstream>
 #include <random>
 #include <thread>
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include "firn/io.h"
 #include "firn/json.h"
@@ -29,7 +37,41 @@ bool have_tool(const char* name) {
     return std::system(probe_cmd.c_str()) == 0;
 }
 
-std::string run(const std::string& cmd, size_t cap = 64u << 20) {
+// The key in a file of its own for the length of one request: on the curl
+// side as a header line, on the PowerShell side as the bare key, which the
+// script reads back. Either way it never appears on a command line.
+struct BearerFile {
+    std::filesystem::path path;
+    explicit BearerFile(const std::string& bearer) {
+        if (bearer.empty()) return;
+        path = detail::scratch_file(".hdr");
+#ifdef _WIN32
+        if (!detail::write_private(path, bearer)) path.clear();
+#else
+        if (!detail::write_private(path, "Authorization: Bearer " + bearer + "\n")) path.clear();
+#endif
+    }
+    ~BearerFile() {
+        std::error_code ec;
+        if (!path.empty()) std::filesystem::remove(path, ec);
+    }
+    BearerFile(const BearerFile&) = delete;
+    BearerFile& operator=(const BearerFile&) = delete;
+#ifdef _WIN32
+    std::string powershell() const {
+        return path.empty() ? std::string()
+                            : "-Headers @{Authorization = 'Bearer ' + (Get-Content -Raw '" + path.string() + "').Trim()} ";
+    }
+#else
+    std::string curl() const { return path.empty() ? std::string() : "-H @" + path.string() + " "; }
+#endif
+};
+
+}  // namespace
+
+namespace detail {
+
+std::string run(const std::string& cmd, size_t cap) {
 #ifdef _WIN32
     FILE* f = _popen(cmd.c_str(), "r");
 #else
@@ -59,18 +101,47 @@ std::filesystem::path scratch_file(const char* suffix) {
     return std::filesystem::temp_directory_path() / name;
 }
 
+bool write_private(const std::filesystem::path& path, const std::string& content) {
+#ifdef _WIN32
+    // The temporary folder and the config folder are the user's own there.
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    f.write(content.data(), static_cast<std::streamsize>(content.size()));
+    return static_cast<bool>(f);
+#else
+    // Created unreadable to others from the start, rather than written and
+    // then narrowed, which would leave a moment when it was not.
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return false;
+    ::fchmod(fd, 0600);   // an existing file keeps its old mode through O_CREAT
+    size_t done = 0;
+    while (done < content.size()) {
+        const ssize_t n = ::write(fd, content.data() + done, content.size() - done);
+        if (n <= 0) { ::close(fd); return false; }
+        done += static_cast<size_t>(n);
+    }
+    return ::close(fd) == 0;
+#endif
+}
+
 // Everything a request needs written to disk, because a base64 image is far
 // past any platform's command line limit.
-std::string post_json(const std::string& url, const std::string& body, size_t cap = 64u << 20) {
+std::string post_json(const std::string& url, const std::string& body, size_t cap, const std::string& bearer, int timeout) {
     const std::filesystem::path in = scratch_file(".json");
     { std::ofstream f(in, std::ios::binary); f.write(body.data(), static_cast<std::streamsize>(body.size())); }
+    const BearerFile key(bearer);
+    if (!bearer.empty() && key.path.empty()) { std::error_code ec; std::filesystem::remove(in, ec); return {}; }
 #ifdef _WIN32
+    // ErrorDetails carries the body of a refusal, which is where a service
+    // says why; the exception's own text only gives the status code.
     const std::string cmd = "powershell -NoProfile -NonInteractive -Command \"try { "
-                            "(Invoke-WebRequest -UseBasicParsing -TimeoutSec 900 -Method Post -ContentType 'application/json' "
-                            "-InFile '" + in.string() + "' '" + url + "').Content } catch { $_.Exception.Response }\" 2>NUL";
+                            "(Invoke-WebRequest -UseBasicParsing -TimeoutSec " + std::to_string(timeout) +
+                            " -Method Post -ContentType 'application/json' " + key.powershell() +
+                            "-InFile '" + in.string() + "' '" + url + "').Content } catch { " +
+                            (bearer.empty() ? "$_.Exception.Response" : "$_.ErrorDetails.Message") + " }\" 2>NUL";
 #else
-    const std::string cmd = "curl -sS --max-time 900 -H 'Content-Type: application/json' --data-binary @" +
-                            in.string() + " " + url + " 2>/dev/null";
+    const std::string cmd = "curl -sS --max-time " + std::to_string(timeout) + " " + key.curl() +
+                            "-H 'Content-Type: application/json' --data-binary @" +
+                            in.string() + " '" + url + "' 2>/dev/null";
 #endif
     const std::string out = run(cmd, cap);
     std::error_code ec;
@@ -78,17 +149,20 @@ std::string post_json(const std::string& url, const std::string& body, size_t ca
     return out;
 }
 
-std::string get(const std::string& url, size_t cap = 64u << 20) {
+std::string get(const std::string& url, size_t cap, const std::string& bearer) {
+    const BearerFile key(bearer);
+    if (!bearer.empty() && key.path.empty()) return {};
 #ifdef _WIN32
     const std::string cmd = "powershell -NoProfile -NonInteractive -Command \"try { "
-                            "(Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 '" + url + "').Content } catch { }\" 2>NUL";
+                            "(Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 " + key.powershell() + "'" + url +
+                            "').Content } catch { " + (bearer.empty() ? "" : "$_.ErrorDetails.Message") + " }\" 2>NUL";
 #else
-    const std::string cmd = "curl -sS --max-time 60 " + url + " 2>/dev/null";
+    const std::string cmd = "curl -sS --max-time 60 " + key.curl() + "'" + url + "' 2>/dev/null";
 #endif
     return run(cmd, cap);
 }
 
-const char* kB64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+static const char* const kB64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 std::string base64(const std::vector<uint8_t>& d) {
     std::string out;
@@ -124,6 +198,15 @@ std::vector<uint8_t> unbase64(const std::string& s) {
     return out;
 }
 
+}  // namespace detail
+
+namespace {
+
+using detail::base64;
+using detail::get;
+using detail::post_json;
+using detail::unbase64;
+
 // The mask the service wants: white where it should generate, black where
 // it must leave the picture alone. Firn's selection is already that way
 // round, which is the one piece of luck in this exchange.
@@ -151,6 +234,7 @@ bool available() {
 }
 
 bool capabilities(const std::string& base, Capabilities* out, std::string* err) {
+    if (openrouter::is_address(base)) return openrouter::capabilities(base, out, err);
     if (!out) return false;
     *out = Capabilities{};
     if (!available()) { if (err) *err = "curl is not installed"; return false; }
@@ -244,6 +328,7 @@ bool capabilities(const std::string& base, Capabilities* out, std::string* err) 
 bool upscale(const std::string& base, const Image& src, const std::string& upscaler, int repeats,
              Image* out, std::string* err) {
     if (!out) return false;
+    if (openrouter::is_address(base)) { if (err) *err = "a hosted model has no upscaler"; return false; }
     if (!available()) { if (err) *err = "curl is not installed"; return false; }
     if (src.empty()) { if (err) *err = "there is nothing to upscale"; return false; }
     json::Value body = json::Value::object();
@@ -272,12 +357,14 @@ bool upscale(const std::string& base, const Image& src, const std::string& upsca
 }
 
 std::string probe(const std::string& base, std::string* err) {
+    if (openrouter::is_address(base)) return openrouter::probe(base, err);
     Capabilities c;
     if (!capabilities(base, &c, err)) return {};
     return c.model;
 }
 
 gen::Backend backend(const std::string& base) {
+    if (openrouter::is_address(base)) return openrouter::backend(base);
     return [base](const gen::Request& req, gen::Progress& p) {
         using namespace std::chrono_literals;
         gen::Result out;

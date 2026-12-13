@@ -1,12 +1,11 @@
 # Driving Firn from outside
 
-Everything the menus and tool options do is also an **action**: a name, a set
-of parameters, and the same App function the menu item calls. Actions are
-registered in `app/src/Actions.cpp`, so the two cannot drift apart, and the
-program can be asked what it offers rather than being told out of band.
+Firn publishes typed actions for editing images and controlling the window.
+Start with `firn-cli list` or the MCP `describe` tool. Prefer a direct action
+for repeatable edits. To operate a dialog, inspect its visible controls
+with `app.ui` and use `app.click`, `app.key` and `app.type`.
 
-Three ways in, one surface:
-
+- **MCP** through [the Python server](#mcp-server).
 - **`firn-cli`**, the command line client (`tools/cli.cpp`).
 - **The driver socket** directly: `$FIRN_DRIVE` (default `/tmp/firn-drive.sock`),
   one command per line, one reply per command, sent once the frames for that
@@ -20,23 +19,89 @@ Three ways in, one surface:
 
 ## The command line
 
+Run `firn-cli --help` for the command list. From a source build the executable
+is `build/tools/firn-cli`. On Linux without a display, run the whole shell
+session under Xvfb so the display stays alive between calls.
+
 ```sh
-firn-cli --launch                       # start the program and wait for it
-firn-cli describe                       # every action and its parameters, as JSON
-firn-cli do file.new '{"width":800,"height":600,"color":"#204080"}'
+firn-cli --launch                      # start or connect and print state
+firn-cli list layer                    # search names and summaries
+firn-cli describe draw.rectangle       # inspect one schema
+firn-cli do file.new width=800 height=600 color='#204080'
 firn-cli do layer.new
-firn-cli do select.ellipse '{"x0":80,"y0":60,"x1":320,"y1":240,"feather":6}'
-firn-cli do edit.content_aware_fill
-firn-cli state                          # what is open, as JSON
-firn-cli shot preview.png               # what the window is showing
-firn-cli do file.save_as '{"path":"out.ora"}'
-firn-cli quit
+firn-cli do draw.rectangle x=40 y=60 width=300 height=180 fill='#ffbb33'
+firn-cli shot preview.png              # capture the window
+firn-cli do file.save_as path=out.ora  # save the document
+firn-cli do file.save_copy path=out.png # export a preview and keep out.ora active
+firn-cli state
 ```
 
-`--socket PATH` picks a different socket, so several instances can be driven
-at once. `raw` sends the driver's own wire steps for replaying input
-(`raw 'click 100 200'`, `raw 'key z ctrl'`), which is how the UI itself is
-tested.
+`--launch photo.jpg` opens the image in a new tab, including when a listener
+already exists. If the open fails, Firn skips the following command. Use
+`./state` for an image whose filename is also a command. The CLI resolves
+paths for `file.*` and screenshots relative to the calling shell. Direct
+socket and MCP clients should pass absolute paths.
+
+`file.save_as` makes the destination the working file. To export a separate
+image while continuing to edit the current project, use `file.save_copy`.
+It requires a different path and preserves the project name, undo history
+and modified state. Its optional JPEG or WebP `quality` (1–100) applies only
+to this copy. The desktop equivalent is **File > Save a Copy**.
+
+`do` accepts a JSON object, `--file PATH`, stdin with `-` or `--file -`, or
+separate `key=value` arguments. Values that parse as JSON keep their types.
+Use `'text="135"'` to send digits as a string. Quote shell arguments that
+include spaces. For example, either form below sets the layer name.
+
+```sh
+firn-cli do layer.properties 'name=First draft'
+echo '{"name":"First draft"}' | firn-cli do layer.properties -
+```
+
+`image.resize` takes positive integer pixel dimensions. Give one dimension
+to preserve proportions or both to request an exact size. To stretch one
+axis only, include the existing size of the other axis from `state`.
+
+Choose an instance with `--socket PATH`. A window started by `firn-cli --launch`
+accepts the system pointer between scripted gestures. Set `FIRN_SHARED_INPUT=0`
+before launching to reserve it for scripts. Starting `firn` directly with
+`FIRN_DRIVE` reserves the pointer for automation by default. Set
+`FIRN_SHARED_INPUT=1` to share it. Reusing a listener keeps its input mode.
+**Save before running `firn-cli quit`**. It exits without prompting, discarding
+unsaved work in every open tab.
+
+## Working with visible controls
+
+These calls work through the CLI, socket and MCP `do` tool. In a fresh editor,
+the following sequence creates a document through the New Image dialog.
+
+```sh
+firn-cli --launch ui "new image"
+firn-cli click "New image"
+firn-cli ui
+firn-cli click Width "New Image"
+firn-cli do app.key key=A ctrl=true
+firn-cli do app.type 'text="960"'
+firn-cli click OK "New Image"
+firn-cli state
+```
+
+`ui [query]` calls `app.ui` with an optional case-insensitive label substring.
+Each entry in `controls` gives the exact `label`, its `window`, `enabled` and
+`bounds` in logical window coordinates. Where available, `checked`, `open`
+and `input` describe toggles, expandable items and editable fields. The
+snapshot reads labels and geometry without reading text buffers. Some
+custom controls, canvas gestures and native OS menus have no labeled entry.
+Use `shot` for a visual check or `raw` for low-level steps such as
+`firn-cli raw 'click 100 200' 'key z ctrl'`.
+
+`click LABEL [WINDOW]` calls `app.click` with an exact label and optional
+window. It inspects a fresh frame and checks the target again after moving
+the pointer. Missing, ambiguous, disabled or covered targets fail. Use
+`app.key` with `key` and optional `ctrl`, `alt`, `shift` booleans for shortcuts.
+`app.type` requires a focused text field. Finish a popup before sending an
+editing action. In Text Entry, Enter adds a line and Ctrl+Enter applies the
+text. On macOS use Cmd+Enter. The driver's `ctrl` option maps to Command.
 
 ## The manual
 
@@ -54,27 +119,32 @@ python3 scripts/gen_api_docs.py --check  # what CI runs
 
 ## Discovery
 
-`describe` returns the action list with a summary and typed parameters for
-each, the tool names `tool.select` accepts, and a note that the original's
-`App.Do` commands are accepted under their own names too. A client needs
-nothing else to work out what it can do:
-
-```json
-{"firn":"action api","version":1,
- "actions":[{"name":"image.resize","summary":"Resize the image",
-             "params":[{"name":"width","type":"number","summary":"pixels"},
-                       {"name":"height","type":"number","summary":"pixels"},
-                       {"name":"filter","type":"string","summary":"smart, lanczos, ..."}]}],
- "tools":["Pan","Zoom","Selection","Paint Brush", "..."]}
-```
+`describe` returns the version 2 catalogue of typed actions, parameter
+schemas, tool names accepted by `tool.select` and inherited command names.
+`list [query]` prints matching action names and summaries as text.
+`describe NAME` returns a catalogue with one matching action.
 
 ## Replies
 
-Every action replies with JSON. Success is `{"ok":true}` plus whatever the
-action returns; a failure comes back as a message on stderr and a non-zero
-exit from `firn-cli`, and as `error <message>` on the socket. `state`
-reports the tool, the open documents, and for the current image its size,
-zoom, history position, selection and full layer list.
+Actions return JSON. A successful edit replies with `{"ok":true}` and any
+result fields. The CLI reports failures on stderr with a nonzero exit code.
+The socket replies with `error <message>` in the response payload.
+
+`state` retains the numeric `documents` count and adds an `open_documents`
+array with stable session IDs, titles, paths, modified and active flags.
+Use `firn-cli do file.activate id=1` with an ID from that array. Closing a
+tab retires its ID. The active `image` includes the same ID, layer list,
+history position, zoom, origin, canvas bounds and any selection bounds.
+Each vector layer reports its `objects` count and whether it is `expanded`
+in the Layers palette. `busy` and `job` describe background work. `popup`, `dialog`, `text_input`
+and `shared_input` help identify what can receive input.
+
+Rectangles use `[left, top, right, bottom]` with an exclusive bottom-right
+edge. Selection bounds are image pixels. To locate an image point in the
+window, multiply each coordinate by `image.zoom` and add `image.origin`.
+Compare the result with `image.canvas` for clipping. For screenshot pixels,
+multiply logical coordinates by `window.pixel_width / window.width` and
+`window.pixel_height / window.height` respectively.
 
 ## Adding an action
 
@@ -125,7 +195,7 @@ A complete editable kitten is included as `samples/api-cat.json`:
 build/tools/firn-cli --launch do file.new '{"width":500,"height":460,"color":"#FFF4E9"}'
 build/tools/firn-cli do app.batch --file samples/api-cat.json
 build/tools/firn-cli do file.save_as '{"path":"kitten.ora"}'
-build/tools/firn-cli do file.save_as '{"path":"kitten.png"}'
+build/tools/firn-cli do file.save_copy '{"path":"kitten.png"}'
 ```
 
 `--file` accepts formatted JSON and sends one compact protocol line. Direct
@@ -150,15 +220,35 @@ name: `firn_do` in egirl, `mcp__firn__do` in Claude Code, `firn.do` in Codex.
 
 | Tool | What it does |
 |---|---|
-| `describe` | No arguments: every action's name and summary, grouped by prefix, plus the coordinate system, the `batch_safe` actions and the tool names. `{"action": "draw.path"}`: that action's full `input_schema`, defaults and examples. `{"legacy": true}` also lists the original's unschematized commands. |
+| `describe` | `{"query":"resize"}` filters the catalogue by name or summary. No arguments: every action's name and summary, grouped by prefix, plus the coordinate system, the `batch_safe` actions and the tool names. `{"action": "draw.path"}`: that action's full `input_schema`, defaults and examples. `{"legacy": true}` also lists the original's unschematized commands. |
 | `do` | `{"action": NAME, "args": {...}}` runs one action and returns its JSON reply. A refusal comes back as a tool error (`isError`) carrying Firn's message, so the model can correct itself. `app.batch` makes several edits one atomic undo step. |
 | `state` | What `firn-cli state` prints: documents, size, zoom, selection, history and the layer list. |
 | `screenshot` | The window as it is drawn now, returned as MCP image content (`image/png`), for a model that can look at what it did. |
 
-Opening and saving are the `file.open` and `file.save_as` actions; there are
-no separate tools for them.
+Installed archives include `share/firn/scripts/firn_mcp.py` and its
+`drive.py` helper. Run the server with Python 3.10 or later. The default
+installation layout finds the matching executable in `bin`. For a custom
+layout, provide `--firn PATH`.
 
-**Lifecycle.** Nothing starts until the first tool call. Then the server
+**Share a window with the CLI and a person.** Start Firn from the shell
+first, then configure the MCP client with the same socket path. For example,
+on Linux or macOS the following prints the path to use.
+
+```sh
+export FIRN_DRIVE="$(mktemp -d)/firn.sock"
+firn-cli --launch
+echo "$FIRN_DRIVE"
+```
+
+Pass `--socket PATH` to `scripts/firn_mcp.py`, replacing `PATH` with that
+printed path. The server releases the connection between calls, so you can
+alternate between a mouse, `firn-cli` and MCP. Check `state` before each edit
+in case the active document changed. Disconnecting MCP leaves an attached
+editor open. If MCP starts the editor itself, it closes it on exit.
+
+Use `do` with `file.open`, `file.save_as` or `file.save_copy` to work with files.
+
+**Default lifecycle.** Nothing starts until the first tool call. Then the server
 starts its own Firn on a driver socket inside a fresh temporary folder, with
 `XDG_CONFIG_HOME` pointed into that folder too, so it never reaches an editor
 the user already has open and never sees or rewrites their settings,
@@ -179,7 +269,7 @@ Everything it logs goes to stderr; stdout is the protocol.
 | `--headless`, `FIRN_MCP_HEADLESS=1` | always use a private Xvfb, even with a display |
 | `--display :N` | run Firn on that existing X display instead |
 | `--socket PATH` | attach to the Firn already listening there (left running at the end); if none is, start one there |
-| `--firn PATH`, `FIRN_BIN` | the `firn` program; otherwise `PATH`, then `build/app/firn` |
+| `--firn PATH`, `FIRN_BIN` | the `firn` program; otherwise the packaged executable, `PATH`, then `build/app/firn` |
 | `FIRN_WINDOW` | window size, default `1280x800`, which is also the screenshot size |
 | `FIRN_MCP_TIMEOUT` | seconds one call may take, default 600 (generation is slow) |
 | `--generate-server "NAME\|URL"` (repeatable), `FIRN_MCP_GENERATE_SERVERS="NAME\|URL;NAME\|URL"` | image model servers to offer; the first one given becomes the active one |

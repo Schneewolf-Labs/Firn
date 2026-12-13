@@ -16,7 +16,10 @@
 #include "DriveAddress.h"   // winsock2.h, which has to come before windows.h
 #include <windows.h>
 #endif
+#include <cctype>
 #include <cerrno>
+#include <filesystem>
+#include <iostream>
 #include <fstream>
 #include <iterator>
 #include <limits.h>
@@ -35,6 +38,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -70,7 +74,7 @@ Socket connect_once(const std::string& path) { return drive_address::connect(pat
 Socket connect_to(const std::string& path) { return connect_once(path); }
 
 // Starts the app in the background and waits for it to answer.
-Socket launch(const std::string& path, const char* image) {
+Socket launch(const std::string& path) {
     const char* exe = std::getenv("FIRN_APP");
     std::string binary = exe ? exe : "firn.exe";
     if (!exe) {
@@ -90,9 +94,9 @@ Socket launch(const std::string& path, const char* image) {
     // Reuse an already running instance on this explicit socket.
     if (const Socket existing = connect_to(path); existing != kNoSocket) return existing;
     _putenv_s("FIRN_DRIVE", path.c_str());
+    if (!std::getenv("FIRN_SHARED_INPUT")) _putenv_s("FIRN_SHARED_INPUT", "1");
     if (!std::getenv("FIRN_WINDOW")) _putenv_s("FIRN_WINDOW", "1280x800");
     std::string cmd = "\"" + binary + "\"";
-    if (image) cmd += std::string(" \"") + image + "\"";
     STARTUPINFOA si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
@@ -102,13 +106,13 @@ Socket launch(const std::string& path, const char* image) {
                         nullptr, nullptr, &si, &pi))
         return kNoSocket;
     CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
+    Socket result = kNoSocket;
     for (int i = 0; i < 400; ++i) {   // up to 20 seconds
-        const Socket fd = connect_to(path);
-        if (fd != kNoSocket) return fd;
-        sleep_ms(50);
+        result = connect_to(path);
+        if (result != kNoSocket || WaitForSingleObject(pi.hProcess, 50) != WAIT_TIMEOUT) break;
     }
-    return kNoSocket;
+    CloseHandle(pi.hProcess);
+    return result;
 }
 #else
 Socket connect_once(const std::string& path) {
@@ -139,7 +143,7 @@ Socket connect_to(const std::string& path) {
 }
 
 // Starts the app in the background and waits for it to answer.
-Socket launch(const std::string& path, const char* image) {
+Socket launch(const std::string& path) {
     const char* exe = std::getenv("FIRN_APP");
     std::string binary = exe ? exe : "firn";
     if (!exe) {
@@ -157,6 +161,7 @@ Socket launch(const std::string& path, const char* image) {
             dir = dir.substr(0, dir.find_last_of('/'));
             struct stat st {};
             if (stat((dir + "/../app/firn").c_str(), &st) == 0) binary = dir + "/../app/firn";
+            else if (stat((dir + "/firn").c_str(), &st) == 0) binary = dir + "/firn";
         }
     }
     // Reuse an already running instance on this explicit socket.
@@ -166,16 +171,17 @@ Socket launch(const std::string& path, const char* image) {
     if (pid == 0) {
         setsid();
         setenv("FIRN_DRIVE", path.c_str(), 1);
+        setenv("FIRN_SHARED_INPUT", "1", 0);
         if (!std::getenv("FIRN_WINDOW")) setenv("FIRN_WINDOW", "1280x800", 1);
-        const int null = open("/dev/null", O_WRONLY);
-        if (null >= 0) { dup2(null, 1); dup2(null, 2); }
-        if (image) execlp(binary.c_str(), binary.c_str(), image, nullptr);
-        else execlp(binary.c_str(), binary.c_str(), nullptr);
+        const int null = open("/dev/null", O_RDWR);
+        if (null >= 0) { dup2(null, 0); dup2(null, 1); dup2(null, 2); if (null > 2) close(null); }
+        execlp(binary.c_str(), binary.c_str(), nullptr);
         _exit(127);
     }
     for (int i = 0; i < 400; ++i) {   // up to 20 seconds
-        const Socket fd = connect_to(path);
+        const Socket fd = connect_once(path);
         if (fd >= 0) return fd;
+        if (waitpid(pid, nullptr, WNOHANG) == pid) break;
         sleep_ms(50);
     }
     return -1;
@@ -217,103 +223,199 @@ bool exchange(Socket fd, const std::string& line, std::string& reply) {
     return true;
 }
 
-int usage() {
-    std::fprintf(stderr,
-                 "usage: firn-cli [--socket PATH] [--launch [IMAGE]] <command>\n"
-                 "  describe [NAME]       all actions, or one action schema\n"
-                 "  do NAME [JSON]        run an action (describe lists them)\n"
-                 "  do NAME --file PATH   read JSON parameters from a file\n"
-                 "  state                 what is open, as JSON\n"
-                 "  shot PATH             write what the window shows to a PNG\n"
-                 "  raw STEP [STEP ...]   the driver's own wire steps, for replaying input\n"
-                 "                        (\"click 100 200\", \"key z ctrl\", \"wait 2\")\n"
-                 "  quit                  close the program\n");
-    return 2;
+using firn::json::Value;
+
+int usage(bool help = false) {
+    std::fputs(
+        "usage: firn-cli [--socket PATH] [--launch [IMAGE]] [COMMAND]\n"
+        "  --launch              start or reuse Firn, open IMAGE if given, default to state\n"
+        "  list [QUERY]          search action names and summaries\n"
+        "  describe [NAME]       all schemas or one named action, as JSON\n"
+        "  do NAME [JSON]        run an action, use - to read JSON from stdin\n"
+        "  do NAME KEY=VALUE ... numbers, booleans, arrays, objects or plain text\n"
+        "  do NAME --file PATH   read JSON parameters from a file or - for stdin\n"
+        "  state                 documents, tools, layers, selection and viewport\n"
+        "  ui [QUERY]            inspect visible controls and bounds, as JSON\n"
+        "  click LABEL [WINDOW]  click a unique enabled control by exact label\n"
+        "  shot PATH             save the window as a PNG\n"
+        "  raw STEP [STEP ...]   replay driver input, e.g. 'key k ctrl' 'type resize'\n"
+        "  quit                  exit and discard any unsaved changes\n\n"
+        "  firn-cli --launch photo.jpg state\n"
+        "  firn-cli do image.resize width=800 filter=lanczos\n"
+        "  firn-cli do file.save_as path=preview.png\n", help ? stdout : stderr);
+    return help ? 0 : 2;
+}
+
+bool parameters(int count, char** args, Value& params, std::string& error) {
+    params = Value::object();
+    if (!count) return true;
+    const std::string first = args[0];
+    std::string input;
+    if (first == "--file" || first == "-") {
+        if (count != (first == "-" ? 1 : 2)) { error = "expected --file PATH or -"; return false; }
+        const std::string path = args[count - 1];
+        std::ifstream file;
+        if (path != "-") {
+            file.open(path, std::ios::binary);
+            if (!file) { error = "cannot read " + path; return false; }
+        }
+        std::istream& in = path == "-" ? std::cin : file;
+        input.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    } else if (first.find('=') < first.find_first_of(" {\r\t\n")) {
+        for (int i = 0; i < count; ++i) {
+            const std::string pair = args[i];
+            const auto eq = pair.find('=');
+            if (eq == std::string::npos || eq == 0) { error = "expected KEY=VALUE"; return false; }
+            const std::string key = pair.substr(0, eq), raw = pair.substr(eq + 1);
+            if (params.find(key)) { error = "duplicate parameter " + key; return false; }
+            Value value;
+            if (!firn::json::parse(raw, value)) value = Value::string(raw);
+            params.set(key, std::move(value));
+        }
+        return true;
+    } else {
+        if (count != 1) { error = "expected a JSON object or KEY=VALUE pairs"; return false; }
+        input = first;
+    }
+    if (!firn::json::parse(input, params, &error) || !params.is_object()) {
+        error = "parameters must be a JSON object" + (error.empty() ? "" : ": " + error);
+        return false;
+    }
+    return true;
+}
+
+// A path on the command line belongs to this shell, even when the editor
+// was started from another directory. Leave the wire protocol unchanged.
+std::string action(const std::string& name, Value params) {
+    if (name.starts_with("file.") || name == "app.screenshot") {
+        const auto& path = params.get("path");
+        if (path.is_string() && !path.str.empty())
+            params.set("path", Value::string(std::filesystem::absolute(path.str).string()));
+    }
+    return "do " + name + " " + firn::json::dump(params);
+}
+
+bool request(Socket fd, const std::string& line, std::string& payload) {
+    std::string reply;
+    if (!exchange(fd, line, reply)) {
+        std::fprintf(stderr, "firn-cli: the program stopped answering\n");
+        return false;
+    }
+    payload = reply.starts_with("ok ") ? reply.substr(3) : reply;
+    if (payload.starts_with("result ")) payload.erase(0, 7);
+    if (payload.starts_with("error")) {
+        std::fprintf(stderr, "%s\n", payload.c_str());
+        return false;
+    }
+    return true;
+}
+
+int list_actions(const std::string& payload, const std::string& query) {
+    Value result;
+    if (!firn::json::parse(payload, result) || !result.get("actions").is_array()) {
+        std::fprintf(stderr, "firn-cli: invalid action catalogue\n");
+        return 1;
+    }
+    auto lower = [](std::string s) {
+        for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+    const std::string filter = lower(query);
+    for (const Value& entry : result.get("actions").arr) {
+        const auto& name = entry.get("name").str;
+        const auto& summary = entry.get("summary").str;
+        if (filter.empty() || lower(name + " " + summary).find(filter) != std::string::npos)
+            std::printf("%-30s %s\n", name.c_str(), summary.c_str());
+    }
+    return 0;
 }
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
 #ifdef _WIN32
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) { std::fprintf(stderr, "firn-cli: Winsock did not start\n"); return 1; }
 #endif
-    std::string path = socket_path();
+    std::string path = socket_path(), image, query;
     bool do_launch = false;
-    const char* image = nullptr;
     int i = 1;
     for (; i < argc; ++i) {
         const std::string arg = argv[i];
+        if (arg == "--help" || arg == "-h") return usage(true);
         if (arg == "--socket" && i + 1 < argc) path = argv[++i];
-        else if (arg == "--launch") {
+        else if (arg == "--launch" && !do_launch) {
             do_launch = true;
-            if (i + 1 < argc && argv[i + 1][0] != '-' && std::string(argv[i + 1]).find('.') != std::string::npos &&
-                std::string(argv[i + 1]) != "describe") image = argv[++i];
+            if (i + 1 < argc && argv[i + 1][0] != '-') {
+                const std::string next = argv[i + 1];
+                if (next != "do" && next != "describe" && next != "list" && next != "state" &&
+                    next != "quit" && next != "ui" && next != "click" && next != "shot" && next != "raw")
+                    image = argv[++i];
+            }
         } else break;
     }
-    if (i >= argc) return usage();
-
-    const std::string verb = argv[i++];
+    if (i == argc && !do_launch) return usage();
+    const std::string verb = i < argc ? argv[i++] : "state";
+    const int remaining = argc - i;
     std::vector<std::string> lines;
-    if (verb == "describe") {
-        auto params = firn::json::Value::object();
-        if (i < argc) params.set("name", firn::json::Value::string(argv[i++]));
-        if (i != argc) return usage();
-        lines.push_back("do app.describe " + firn::json::dump(params));
-    }
-    else if (verb == "state") lines.push_back("state_json");
-    else if (verb == "quit") lines.push_back("quit");
-    else if (verb == "shot") {
-        if (i >= argc) return usage();
-        lines.push_back(std::string("shot ") + argv[i]);
-    } else if (verb == "do") {
-        if (i >= argc) return usage();
+    auto params = Value::object();
+    if ((verb == "describe" || verb == "list") && remaining <= 1) {
+        if (remaining && verb == "describe") params.set("name", Value::string(argv[i]));
+        if (remaining && verb == "list") query = argv[i];
+        lines.push_back(action("app.describe", params));
+    } else if (verb == "state" && !remaining) lines.push_back("state_json");
+    else if (verb == "quit" && !remaining) lines.push_back("quit");
+    else if (verb == "shot" && remaining == 1) {
+        params.set("path", Value::string(argv[i]));
+        lines.push_back(action("app.screenshot", params));
+    } else if (verb == "ui" && remaining <= 1) {
+        if (remaining) params.set("query", Value::string(argv[i]));
+        lines.push_back(action("app.ui", params));
+    } else if (verb == "click" && (remaining == 1 || remaining == 2)) {
+        params.set("label", Value::string(argv[i]));
+        if (remaining == 2) params.set("window", Value::string(argv[i + 1]));
+        lines.push_back(action("app.click", params));
+    } else if (verb == "do" && remaining) {
         const std::string name = argv[i++];
-        std::string input = "{}";
-        if (i < argc && std::string(argv[i]) == "--file") {
-            if (i + 2 != argc) return usage();
-            std::ifstream file(argv[i + 1], std::ios::binary);
-            if (!file) { std::fprintf(stderr, "firn-cli: cannot read %s\n", argv[i + 1]); return 1; }
-            input.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
-        } else if (i < argc) {
-            input = argv[i++];
-            if (i != argc) return usage();
-        }
-        firn::json::Value params;
+        if (name.empty() || name.find_first_of(" \r\n\t") != std::string::npos) return usage();
         std::string error;
-        if (!firn::json::parse(input, params, &error) || !params.is_object()) {
-            std::fprintf(stderr, "firn-cli: parameters must be a JSON object: %s\n", error.c_str());
-            return 1;
+        if (!parameters(argc - i, argv + i, params, error)) {
+            std::fprintf(stderr, "firn-cli: %s\n", error.c_str());
+            return 2;
         }
-        if (name.find_first_of(" \r\n\t") != std::string::npos) return usage();
-        // Compact multiline files before sending them over the line protocol.
-        lines.push_back("do " + name + " " + firn::json::dump(params));
-    } else if (verb == "raw") {
-        for (; i < argc; ++i) lines.push_back(argv[i]);
-    } else {
-        return usage();
-    }
+        lines.push_back(action(name, std::move(params)));
+    } else if (verb == "raw" && remaining) {
+        for (; i < argc; ++i) {
+            const std::string line = argv[i];
+            if (line.empty() || line.find_first_of("\r\n") != std::string::npos) return usage();
+            lines.push_back(line);
+        }
+    } else return usage();
 
-    const Socket fd = do_launch ? launch(path, image) : connect_to(path);
+    const Socket fd = do_launch ? launch(path) : connect_to(path);
     if (fd == kNoSocket) {
         std::fprintf(stderr, "firn-cli: no program listening on %s%s\n", path.c_str(),
                      do_launch ? " (it did not start)" : " (start it with FIRN_DRIVE set, or pass --launch)");
         return 1;
     }
 
+    // Open through the same checked action for a fresh and a reused socket.
+    // Never run the requested edit against the old image if opening failed.
+    std::string payload;
+    if (!image.empty()) {
+        Value open = Value::object();
+        open.set("path", Value::string(image));
+        if (!request(fd, action("file.open", open), payload)) { close_socket(fd); return 1; }
+    }
     int status = 0;
     for (const std::string& line : lines) {
-        std::string reply;
-        if (!exchange(fd, line, reply)) { std::fprintf(stderr, "firn-cli: the program stopped answering\n"); status = 1; break; }
-        // Replies are "ok <payload>"; the payload is JSON for the action calls.
-        const std::string payload = reply.rfind("ok ", 0) == 0 ? reply.substr(3) : reply;
-        if (payload.rfind("error", 0) == 0 || payload.rfind("result error", 0) == 0) {
-            std::fprintf(stderr, "%s\n", payload.c_str());
-            status = 1;
-            break;
-        }
-        std::printf("%s\n", payload.rfind("result ", 0) == 0 ? payload.substr(7).c_str() : payload.c_str());
+        if (!request(fd, line, payload)) { status = 1; break; }
+        if (verb == "list") status = list_actions(payload, query);
+        else std::printf("%s\n", payload.c_str());
     }
     close_socket(fd);
     return status;
+} catch (const std::exception& e) {
+    std::fprintf(stderr, "firn-cli: %s\n", e.what());
+    return 1;
 }

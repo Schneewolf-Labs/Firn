@@ -9,6 +9,7 @@
 #include "firn/icc.h"
 #include "imgui.h"
 #include "imgui_internal.h"   // ImGuiWindow, to tell the canvas from the dialog over it
+#include "ui/GenerateState.h"
 #include "ui/Shortcut.h"
 
 // The image window. Draws the composite texture with zoom/pan, a checkerboard
@@ -24,15 +25,43 @@ void App::draw_canvas() {
     if (docs.empty()) {
         ImGui::BeginChild("Welcome", ImVec2(0, 0), false);
         const ImVec2 available = ImGui::GetContentRegionAvail();
-        const float width = std::max(1.0f, std::min(440.0f * ui_scale, available.x - 32));
-        ImGui::SetCursorPos(ImVec2(std::max(16.0f, (available.x - width) * 0.5f), std::max(24.0f, available.y * 0.16f)));
+        const float width = std::max(1.0f, std::min(370.0f * ui_scale, available.x - 32));
+        ImGui::SetCursorPos(ImVec2(std::max(16.0f, (available.x - width) * 0.5f), std::max(16.0f, available.y * 0.18f)));
         ImGui::BeginGroup();
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
-        ImGui::TextUnformatted("Start creating");
-        ImGui::TextDisabled("Create an image or open something you are working on.");
+        ensure_icon_texture();
+        if (about_tex && width >= 275 * ui_scale) {
+            ImGui::Image((ImTextureID)(intptr_t)about_tex, ImVec2(54 * ui_scale, 54 * ui_scale));
+            ImGui::SameLine(0, 12 * ui_scale);
+        }
+        ImGui::BeginGroup();
+        ImGui::SetWindowFontScale(1.7f);
+        ImGui::TextUnformatted("Firn");
+        ImGui::SetWindowFontScale(1.0f);
+        ImGui::TextWrapped("Drop an image here to open it.");
+        ImGui::EndGroup();
+        ImGui::Dummy(ImVec2(0, 10 * ui_scale));
+        auto start = [&](const char* label, const char* shortcut) {
+            const float pad = 14 * ui_scale;
+            ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0, 0.5f));
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(pad, 9 * ui_scale));
+            const bool clicked = ImGui::Button(label, ImVec2(width, 0));
+            ImGui::PopStyleVar(2);
+            const ImVec2 size = ImGui::CalcTextSize(shortcut);
+            if (width > ImGui::CalcTextSize(label).x + size.x + 3 * pad) {
+                const ImVec2 end = ImGui::GetItemRectMax();
+                ImGui::GetWindowDrawList()->AddText(ImVec2(end.x - size.x - pad, ImGui::GetItemRectMin().y + 9 * ui_scale),
+                                                   ImGui::GetColorU32(ImGuiCol_Text, 0.8f), shortcut);
+            }
+            return clicked;
+        };
+        if (start("New image", SC("Ctrl+N"))) show_new_dialog = true;
+        if (start("Open image...", SC("Ctrl+O"))) request_open();
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
+        if (start("Paste as new image", SC("Ctrl+V"))) paste_as_new_image();
+        if (start("Find a command or tool", SC("Ctrl+K"))) open_command_palette();
+        ImGui::PopStyleColor();
         ImGui::Spacing();
-        if (ImGui::Button("New image", ImVec2(width, 0))) show_new_dialog = true;
-        if (ImGui::Button("Open image...", ImVec2(width, 0))) request_open();
         if (!recover_files.empty()) {
             ImGui::Spacing();
             ImGui::TextWrapped("Unsaved work is available to recover.");
@@ -515,6 +544,22 @@ void App::draw_canvas_view(ImVec2 view_pos, ImVec2 view_size) {
             const float sy = p0.y + gy * zoom;
             if (sy >= view_pos.y && sy <= view_pos.y + view_size.y) dl->AddLine(ImVec2(std::max(p0.x, view_pos.x), sy), ImVec2(std::min(p1.x, view_pos.x + view_size.x), sy), gc);
         }
+    }
+    // What a Fill would send, while the Generate palette is showing: the
+    // square of picture the model gets to see, so the context around a
+    // repair can be judged before paying for it.
+    if (generate_state->frame_visible && generate_state->frame_doc == doc.get() && !generate_state->frame.empty() &&
+        doc->has_selection()) {
+        const firn::raster::Rect& f = generate_state->frame;
+        const ImVec2 a(p0.x + f.x0 * zoom, p0.y + f.y0 * zoom), b(p0.x + f.x1 * zoom, p0.y + f.y1 * zoom);
+        dl->AddRect(ImVec2(a.x - 1, a.y - 1), ImVec2(b.x + 1, b.y + 1), IM_COL32(0, 0, 0, 160), 0.0f, 0, 3.0f);
+        dl->AddRect(a, b, IM_COL32(255, 190, 60, 255), 0.0f, 0, 1.5f);
+        char label[64];
+        std::snprintf(label, sizeof label, "Fill sends %dx%d", f.x1 - f.x0, f.y1 - f.y0);
+        const ImVec2 ts = ImGui::CalcTextSize(label);
+        const ImVec2 at(a.x + 4, std::max(a.y, view_pos.y) + 3);
+        dl->AddRectFilled(ImVec2(at.x - 3, at.y - 1), ImVec2(at.x + ts.x + 3, at.y + ts.y + 1), IM_COL32(0, 0, 0, 170), 3.0f);
+        dl->AddText(at, IM_COL32(255, 190, 60, 255), label);
     }
     // Symmetry axes for the painting tools.
     if (symmetry_mode != 0) {
