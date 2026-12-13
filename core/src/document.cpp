@@ -1,9 +1,9 @@
 #include "firn/document.h"
+#include "firn/parallel.h"
 
 #include <algorithm>
 #include <cassert>
 #include <cstring>
-#include <thread>
 
 namespace firn {
 
@@ -169,68 +169,31 @@ Image Document::composite() const {
 
 namespace {
 
-// Blends rows [y0, y1) x [x0, x1) (document coordinates) of `src`, whose
-// pixel (0, 0) sits at document (sox, soy), onto `dst`, whose pixel (0, 0)
-// sits at (dox, doy), with a layer's opacity, blend mode and optional mask.
-// Normal mode at full opacity without a mask takes an integer fast path.
-void blend_rows(Image& dst, int dox, int doy, const Image& src, int sox, int soy, const Layer& L, const raster::Rect& r) {
-    const float lo = std::clamp(L.opacity, 0.0f, 1.0f);
-    const bool masked = L.has_mask() && L.mask_enabled;
-    const bool ranged = !L.ranges.identity();
-    const bool fast = !masked && !ranged && L.blend == BlendMode::Normal && lo >= 1.0f;
-    uint8_t* d = dst.data();
-    const uint8_t* s = src.data();
-    const int dw = dst.width(), sw = src.width();
-    for (int y = r.y0; y < r.y1; ++y)
-        for (int x = r.x0; x < r.x1; ++x) {
-            const size_t di = (static_cast<size_t>(y - doy) * dw + (x - dox)) * 4;
-            const size_t si = (static_cast<size_t>(y - soy) * sw + (x - sox)) * 4;
-            if (fast) {
-                const int sa = s[si + 3];
-                if (sa == 0) continue;
-                if (sa == 255) { std::memcpy(d + di, s + si, 4); continue; }
-                const int da = d[di + 3];
-                const int oa = sa + da * (255 - sa) / 255;
-                if (oa == 0) continue;
-                for (int c = 0; c < 3; ++c)
-                    d[di + c] = static_cast<uint8_t>((s[si + c] * sa + d[di + c] * da * (255 - sa) / 255) / oa);
-                d[di + 3] = static_cast<uint8_t>(oa);
-                continue;
-            }
-            // The mask and the blend ranges both scale the source alpha
-            // before the blend, so they compose the way two masks would.
-            float cover = 1.0f;
-            if (masked) {
-                const uint8_t m = L.mask.at(x, y);
-                if (m == 0) continue;
-                cover = m / 255.0f;
-            }
-            if (ranged) {
-                cover *= L.ranges.factor(s + si, d + di);
-                if (cover <= 0.0f) continue;
-            }
-            if (cover < 1.0f) {
-                uint8_t px[4] = {s[si], s[si + 1], s[si + 2], static_cast<uint8_t>(s[si + 3] * cover + 0.5f)};
-                blend::pixel(d + di, px, lo, L.blend, L.blend == BlendMode::Dissolve ? blend::position_hash(x, y) : 0u);
-            } else {
-                blend::pixel(d + di, s + si, lo, L.blend, L.blend == BlendMode::Dissolve ? blend::position_hash(x, y) : 0u);
-            }
-        }
-}
-
+// Blends rows [r.y0, r.y1) x [r.x0, r.x1) (document coordinates) of `src`,
+// whose pixel (0, 0) sits at document (sox, soy), onto `dst`, whose pixel
+// (0, 0) sits at (dox, doy), with a layer's opacity, blend mode and optional mask.
 void blend_layer(Image& dst, int dox, int doy, const Image& src, int sox, int soy, const Layer& L, const raster::Rect& r) {
     const int rows = r.y1 - r.y0;
-    const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
-    const int bands = static_cast<int>(std::min<size_t>(hw, static_cast<size_t>(std::max(1, rows * (r.x1 - r.x0) / 65536))));
-    if (bands <= 1) { blend_rows(dst, dox, doy, src, sox, soy, L, r); return; }
-    std::vector<std::thread> pool;
-    for (int b = 0; b < bands; ++b) {
-        raster::Rect band = r;
-        band.y0 = r.y0 + rows * b / bands;
-        band.y1 = r.y0 + rows * (b + 1) / bands;
-        pool.emplace_back([&, band] { blend_rows(dst, dox, doy, src, sox, soy, L, band); });
-    }
-    for (auto& t : pool) t.join();
+    const int cols = r.x1 - r.x0;
+    if (rows <= 0 || cols <= 0) return;
+    const float lo = std::clamp(L.opacity, 0.0f, 1.0f);
+    if (lo <= 0.0f) return;
+    const bool masked = L.has_mask() && L.mask_enabled;
+    const BlendRanges* ranges = L.ranges.identity() ? nullptr : &L.ranges;
+    uint8_t* const d_base = dst.data();
+    const uint8_t* const s_base = src.data();
+    const uint8_t* const m_base = masked ? L.mask.data() : nullptr;
+    const int dw = dst.width(), sw = src.width(), mw = masked ? L.mask.width() : 0;
+    const size_t work_per_px = (L.blend == BlendMode::Normal && !masked && !ranges && lo >= 1.0f) ? 2u : 6u;
+    parallel::rows(rows, static_cast<size_t>(cols) * work_per_px, [&](int ry0, int ry1) {
+        for (int ry = ry0; ry < ry1; ++ry) {
+            const int y = r.y0 + ry;
+            uint8_t* d = d_base + (static_cast<size_t>(y - doy) * dw + (r.x0 - dox)) * 4;
+            const uint8_t* s = s_base + (static_cast<size_t>(y - soy) * sw + (r.x0 - sox)) * 4;
+            const uint8_t* m = m_base ? (m_base + static_cast<size_t>(y) * mw + r.x0) : nullptr;
+            blend::row(d, s, m, cols, lo, L.blend, r.x0, y, ranges);
+        }
+    });
 }
 
 // An adjustment layer transforms what is below it; opacity and its mask
@@ -244,16 +207,22 @@ void apply_adjustment_layer(Image& out, int ox, int oy, const Layer& L, const ra
         std::memcpy(region.data() + static_cast<size_t>(y) * rw * 4, out.data() + (static_cast<size_t>(y + r.y0 - oy) * w + (r.x0 - ox)) * 4, static_cast<size_t>(rw) * 4);
     L.adjustment.apply(region);
     const bool masked = L.has_mask() && L.mask_enabled;
-    for (int y = 0; y < rh; ++y) {
-        uint8_t* d = out.data() + (static_cast<size_t>(y + r.y0 - oy) * w + (r.x0 - ox)) * 4;
-        const uint8_t* s = region.data() + static_cast<size_t>(y) * rw * 4;
-        for (int x = 0; x < rw; ++x, d += 4, s += 4) {
-            float f = L.opacity;
-            if (masked) f *= L.mask.at(x + r.x0, y + r.y0) / 255.0f;
-            if (f <= 0.0f || d[3] == 0) continue;
-            for (int c = 0; c < 3; ++c) d[c] = static_cast<uint8_t>(d[c] + (s[c] - d[c]) * f + 0.5f);
+    const float op = L.opacity;
+    const uint8_t* const m_base = masked ? L.mask.data() : nullptr;
+    const int mw = masked ? L.mask.width() : 0;
+    parallel::rows(rh, static_cast<size_t>(rw) * 4u, [&](int ry0, int ry1) {
+        for (int y = ry0; y < ry1; ++y) {
+            uint8_t* d = out.data() + (static_cast<size_t>(y + r.y0 - oy) * w + (r.x0 - ox)) * 4;
+            const uint8_t* s = region.data() + static_cast<size_t>(y) * rw * 4;
+            const uint8_t* m = m_base ? (m_base + static_cast<size_t>(y + r.y0) * mw + r.x0) : nullptr;
+            for (int x = 0; x < rw; ++x, d += 4, s += 4) {
+                float f = op;
+                if (m) f *= m[x] * (1.0f / 255.0f);
+                if (f <= 0.0f || d[3] == 0) continue;
+                for (int c = 0; c < 3; ++c) d[c] = static_cast<uint8_t>(d[c] + (s[c] - d[c]) * f + 0.5f);
+            }
         }
-    }
+    });
 }
 
 }  // namespace
@@ -268,28 +237,38 @@ void Document::apply_filter_layer(Image& out, int ox, int oy, size_t from, size_
     if (rp.empty()) return;
     Image below(rp.x1 - rp.x0, rp.y1 - rp.y0, {0, 0, 0, 0});
     if (source_is_out) {
-        for (int y = rp.y0; y < rp.y1; ++y)
-            for (int x = rp.x0; x < rp.x1; ++x) {
-                const int sx = x - ox, sy = y - oy;
-                if (sx >= 0 && sy >= 0 && sx < out.width() && sy < out.height())
-                    below.set(x - rp.x0, y - rp.y0, out.get(sx, sy));
-            }
+        const int x0 = std::max(rp.x0, ox), x1 = std::min(rp.x1, ox + out.width());
+        const int y0 = std::max(rp.y0, oy), y1 = std::min(rp.y1, oy + out.height());
+        if (x1 > x0) {
+            const size_t row_bytes = static_cast<size_t>(x1 - x0) * 4;
+            for (int y = y0; y < y1; ++y)
+                std::memcpy(below.data() + (static_cast<size_t>(y - rp.y0) * below.width() + (x0 - rp.x0)) * 4,
+                            out.data() + (static_cast<size_t>(y - oy) * out.width() + (x0 - ox)) * 4, row_bytes);
+        }
     } else if (li > from) {
         composite_region(below, rp.x0, rp.y0, from, li - 1, rp);
     }
     L.adjustment.apply(below);
     const bool masked = L.has_mask() && L.mask_enabled;
     const int w = out.width(), bw = below.width();
-    for (int y = r.y0; y < r.y1; ++y) {
-        uint8_t* d = out.data() + (static_cast<size_t>(y - oy) * w + (r.x0 - ox)) * 4;
-        const uint8_t* s = below.data() + (static_cast<size_t>(y - rp.y0) * bw + (r.x0 - rp.x0)) * 4;
-        for (int x = r.x0; x < r.x1; ++x, d += 4, s += 4) {
-            float f = L.opacity;
-            if (masked) f *= L.mask.at(x, y) / 255.0f;
-            if (f <= 0.0f) continue;
-            for (int c = 0; c < 4; ++c) d[c] = static_cast<uint8_t>(d[c] + (s[c] - d[c]) * f + 0.5f);
+    const int rows = r.y1 - r.y0, cols = r.x1 - r.x0;
+    const float op = L.opacity;
+    const uint8_t* const m_base = masked ? L.mask.data() : nullptr;
+    const int mw = masked ? L.mask.width() : 0;
+    parallel::rows(rows, static_cast<size_t>(cols) * 4u, [&](int ry0, int ry1) {
+        for (int ry = ry0; ry < ry1; ++ry) {
+            const int y = r.y0 + ry;
+            uint8_t* d = out.data() + (static_cast<size_t>(y - oy) * w + (r.x0 - ox)) * 4;
+            const uint8_t* s = below.data() + (static_cast<size_t>(y - rp.y0) * bw + (r.x0 - rp.x0)) * 4;
+            const uint8_t* m = m_base ? (m_base + static_cast<size_t>(y) * mw + r.x0) : nullptr;
+            for (int x = 0; x < cols; ++x, d += 4, s += 4) {
+                float f = op;
+                if (m) f *= m[x] * (1.0f / 255.0f);
+                if (f <= 0.0f) continue;
+                for (int c = 0; c < 4; ++c) d[c] = static_cast<uint8_t>(d[c] + (s[c] - d[c]) * f + 0.5f);
+            }
         }
-    }
+    });
 }
 
 int Document::filter_reach() const {
@@ -337,18 +316,20 @@ void Document::composite_clip_unit(Image& out, int ox, int oy, size_t base, size
     if (B.type == LayerType::Group) {
         if (own_end > base + 1) composite_region(unit, rp.x0, rp.y0, base + 1, own_end - 1, rp);
     } else if (!B.pixels.empty()) {
+        const size_t row_bytes = static_cast<size_t>(rp.x1 - rp.x0) * 4;
         for (int y = rp.y0; y < rp.y1; ++y)
-            for (int x = rp.x0; x < rp.x1; ++x) unit.set(x - rp.x0, y - rp.y0, B.pixels.get(x, y));
+            std::memcpy(unit.data() + static_cast<size_t>(y - rp.y0) * unit.width() * 4,
+                        B.pixels.data() + (static_cast<size_t>(y) * B.pixels.width() + rp.x0) * 4, row_bytes);
     }
     // The base's mask limits the unit's shape too, so the clipped layers stop
     // where the mask hides the base rather than at its raw alpha.
     if (B.has_mask() && B.mask_enabled) {
-        for (int y = rp.y0; y < rp.y1; ++y)
-            for (int x = rp.x0; x < rp.x1; ++x) {
-                Color c = unit.get(x - rp.x0, y - rp.y0);
-                c.a = static_cast<uint8_t>(c.a * B.mask.at(x, y) / 255);
-                unit.set(x - rp.x0, y - rp.y0, c);
-            }
+        const int uw = unit.width(), mw = B.mask.width();
+        for (int y = rp.y0; y < rp.y1; ++y) {
+            uint8_t* u = unit.data() + static_cast<size_t>(y - rp.y0) * uw * 4 + 3;
+            const uint8_t* m = B.mask.data() + static_cast<size_t>(y) * mw + rp.x0;
+            for (int x = 0; x < uw; ++x, u += 4) *u = static_cast<uint8_t>(*u * m[x] / 255);
+        }
     }
 
     // Remember the shape, draw the clipped layers onto it, then restore it.
@@ -383,28 +364,44 @@ void Document::composite_pass_through(Image& out, int ox, int oy, size_t group, 
     // Work on a copy of the image so far, so the members can read and change
     // what is below the group.
     Image changed(r.x1 - r.x0, r.y1 - r.y0, {0, 0, 0, 0});
-    for (int y = r.y0; y < r.y1; ++y)
-        for (int x = r.x0; x < r.x1; ++x) {
-            const int sx = x - ox, sy = y - oy;
-            if (sx >= 0 && sy >= 0 && sx < out.width() && sy < out.height())
-                changed.set(x - r.x0, y - r.y0, out.get(sx, sy));
-        }
+    const int cx0 = std::max(r.x0, ox), cx1 = std::min(r.x1, ox + out.width());
+    const int cy0 = std::max(r.y0, oy), cy1 = std::min(r.y1, oy + out.height());
+    if (cx1 > cx0) {
+        const size_t row_bytes = static_cast<size_t>(cx1 - cx0) * 4;
+        for (int y = cy0; y < cy1; ++y)
+            std::memcpy(changed.data() + (static_cast<size_t>(y - r.y0) * changed.width() + (cx0 - r.x0)) * 4,
+                        out.data() + (static_cast<size_t>(y - oy) * out.width() + (cx0 - ox)) * 4, row_bytes);
+    }
     composite_region(changed, r.x0, r.y0, group + 1, end - 1, r, {true, true});
 
     const bool masked = G.has_mask() && G.mask_enabled;
     const float go = std::clamp(G.opacity, 0.0f, 1.0f);
-    for (int y = r.y0; y < r.y1; ++y)
-        for (int x = r.x0; x < r.x1; ++x) {
-            float f = go;
-            if (masked) f *= G.mask.at(x, y) / 255.0f;
-            if (f <= 0.0f) continue;
-            const int dx = x - ox, dy = y - oy;
-            if (dx < 0 || dy < 0 || dx >= out.width() || dy >= out.height()) continue;
-            uint8_t* d = out.data() + (static_cast<size_t>(dy) * out.width() + dx) * 4;
-            const uint8_t* c = changed.data() + (static_cast<size_t>(y - r.y0) * changed.width() + (x - r.x0)) * 4;
-            if (f >= 1.0f) { std::memcpy(d, c, 4); continue; }
-            for (int k = 0; k < 4; ++k) d[k] = static_cast<uint8_t>(d[k] + (c[k] - d[k]) * f + 0.5f);
+    if (cx1 <= cx0 || cy1 <= cy0) return;
+    if (!masked && go >= 1.0f) {
+        const size_t row_bytes = static_cast<size_t>(cx1 - cx0) * 4;
+        for (int y = cy0; y < cy1; ++y)
+            std::memcpy(out.data() + (static_cast<size_t>(y - oy) * out.width() + (cx0 - ox)) * 4,
+                        changed.data() + (static_cast<size_t>(y - r.y0) * changed.width() + (cx0 - r.x0)) * 4, row_bytes);
+        return;
+    }
+    const int rows = cy1 - cy0, cols = cx1 - cx0;
+    const uint8_t* const m_base = masked ? G.mask.data() : nullptr;
+    const int mw = masked ? G.mask.width() : 0;
+    parallel::rows(rows, static_cast<size_t>(cols) * 4u, [&](int ry0, int ry1) {
+        for (int ry = ry0; ry < ry1; ++ry) {
+            const int y = cy0 + ry;
+            uint8_t* d = out.data() + (static_cast<size_t>(y - oy) * out.width() + (cx0 - ox)) * 4;
+            const uint8_t* c = changed.data() + (static_cast<size_t>(y - r.y0) * changed.width() + (cx0 - r.x0)) * 4;
+            const uint8_t* m = m_base ? (m_base + static_cast<size_t>(y) * mw + cx0) : nullptr;
+            for (int x = 0; x < cols; ++x, d += 4, c += 4) {
+                float f = go;
+                if (m) f *= m[x] * (1.0f / 255.0f);
+                if (f <= 0.0f) continue;
+                if (f >= 1.0f) { std::memcpy(d, c, 4); continue; }
+                for (int k = 0; k < 4; ++k) d[k] = static_cast<uint8_t>(d[k] + (c[k] - d[k]) * f + 0.5f);
+            }
         }
+    });
 }
 
 size_t Document::clip_end(size_t base) const {

@@ -1,34 +1,32 @@
 #pragma once
 // Row-band parallelism for the pixel loops that dominate on large images.
-// `fn(y0, y1)` handles rows [y0, y1); small jobs run inline on the caller.
-#include <algorithm>
-#include <thread>
-#include <vector>
+// `fn(y0, y1)` handles rows [y0, y1); small or nested jobs run inline on the
+// caller. Backed by a persistent worker pool in core/src/parallel.cpp so
+// repeated calls (multi-layer composites, multi-pass filters) pay no thread
+// creation cost.
+#include <cstddef>
+#include <type_traits>
 
 namespace firn::parallel {
 
-inline int worker_count() {
-    const unsigned n = std::thread::hardware_concurrency();
-    return static_cast<int>(std::clamp(n == 0 ? 4u : n, 1u, 16u));
-}
+int worker_count();
+
+namespace detail {
+void run_bands(int height, size_t work_per_row, void (*fn)(void*, int, int), void* ctx);
+}  // namespace detail
 
 template <class F>
 void rows(int height, size_t work_per_row, F&& fn) {
-    const int workers = worker_count();
-    // Below ~2 M pixel-operations the thread start-up costs more than it saves.
-    if (height <= 1 || workers <= 1 || static_cast<size_t>(height) * work_per_row < (1u << 21)) {
-        fn(0, height);
+    if (height <= 0) return;
+    if (height == 1) {
+        fn(0, 1);
         return;
     }
-    const int bands = std::min(workers, height);
-    std::vector<std::thread> threads;
-    threads.reserve(static_cast<size_t>(bands) - 1);
-    for (int b = 1; b < bands; ++b) {
-        const int y0 = height * b / bands, y1 = height * (b + 1) / bands;
-        threads.emplace_back([&fn, y0, y1] { fn(y0, y1); });
-    }
-    fn(0, height / bands);
-    for (std::thread& t : threads) t.join();
+    using Fn = std::remove_reference_t<F>;
+    detail::run_bands(
+        height, work_per_row,
+        [](void* ctx, int y0, int y1) { (*static_cast<Fn*>(ctx))(y0, y1); },
+        static_cast<void*>(&fn));
 }
 
 }  // namespace firn::parallel

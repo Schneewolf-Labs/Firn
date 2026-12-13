@@ -1,5 +1,6 @@
 add_library(firncore STATIC
   src/image.cpp
+  src/parallel.cpp
   src/document.cpp
   src/commands.cpp
   src/raster.cpp
