@@ -1,8 +1,10 @@
 #include "firn/layerstyle.h"
+#include "firn/parallel.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 namespace firn {
@@ -21,43 +23,190 @@ Color color_from(const json::Value& v, Color def) {
     return {static_cast<uint8_t>(v[0].as_number()), static_cast<uint8_t>(v[1].as_number()), static_cast<uint8_t>(v[2].as_number()), static_cast<uint8_t>(v.size() > 3 ? v[3].as_number(255) : 255)};
 }
 
-// Alpha (0..1) over a padded rect, blurred with a Gaussian of `radius`
-// through the premultiplied image blur (white pixels with this alpha).
+// Direct 1-channel separable Gaussian blur on alpha (0..1) over a padded rect.
+// Matches raster::gaussian_blur's sigma = radius, extent = ceil(3 * sigma).
 std::vector<float> blurred(const std::vector<float>& a, int w, int h, float radius) {
-    if (radius <= 0.05f) return a;
-    Image tmp(w, h, {255, 255, 255, 0});
-    for (size_t i = 0; i < a.size(); ++i) tmp.data()[i * 4 + 3] = static_cast<uint8_t>(std::clamp(a[i], 0.0f, 1.0f) * 255.0f + 0.5f);
-    raster::gaussian_blur(tmp, radius);
+    if (radius <= 0.05f || w <= 0 || h <= 0) return a;
+    const float sigma = radius;
+    const int extent = std::max(1, static_cast<int>(std::ceil(sigma * 3.0f)));
+    std::vector<float> hk(static_cast<size_t>(extent) + 1);
+    hk[0] = 1.0f;
+    float sum = 1.0f;
+    const float inv_2s2 = -0.5f / (sigma * sigma);
+    for (int i = 1; i <= extent; ++i) {
+        const float v = std::exp(static_cast<float>(i * i) * inv_2s2);
+        hk[static_cast<size_t>(i)] = v;
+        sum += 2.0f * v;
+    }
+    const float inv_sum = 1.0f / sum;
+    for (float& k : hk) k *= inv_sum;
+    const float k0 = hk[0];
+
+    std::unique_ptr<float[]> tmp_buf(new float[a.size()]);
+    float* tmp = tmp_buf.get();
     std::vector<float> out(a.size());
-    for (size_t i = 0; i < a.size(); ++i) out[i] = tmp.data()[i * 4 + 3] / 255.0f;
+    const size_t per_row = static_cast<size_t>(w) * static_cast<size_t>(2 * extent + 1);
+    const int left_end = std::min(extent, w);
+    const int right_start = std::max(left_end, w - extent);
+
+    parallel::rows(h, per_row, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const float* srow = a.data() + static_cast<size_t>(y) * w;
+            float* drow = tmp + static_cast<size_t>(y) * w;
+            for (int x = 0; x < left_end; ++x) {
+                float acc = srow[x] * k0;
+                for (int k = 1; k <= extent; ++k)
+                    acc += (srow[std::max(0, x - k)] + srow[std::min(w - 1, x + k)]) * hk[static_cast<size_t>(k)];
+                drow[x] = acc;
+            }
+            if (left_end < right_start) {
+                constexpr int kTile = 512;
+                float acc[kTile];
+                const int total = right_start - left_end;
+                for (int base = 0; base < total; base += kTile) {
+                    const int len = std::min(kTile, total - base);
+                    const float* c_in = srow + left_end + base;
+                    for (int i = 0; i < len; ++i) acc[i] = c_in[i] * k0;
+                    int k = 1;
+                    for (; k + 3 <= extent; k += 4) {
+                        const float w0 = hk[static_cast<size_t>(k)];
+                        const float w1 = hk[static_cast<size_t>(k + 1)];
+                        const float w2 = hk[static_cast<size_t>(k + 2)];
+                        const float w3 = hk[static_cast<size_t>(k + 3)];
+                        const float* l0 = c_in - k;     const float* r0 = c_in + k;
+                        const float* l1 = l0 - 1;       const float* r1 = r0 + 1;
+                        const float* l2 = l0 - 2;       const float* r2 = r0 + 2;
+                        const float* l3 = l0 - 3;       const float* r3 = r0 + 3;
+                        for (int i = 0; i < len; ++i)
+                            acc[i] += (l0[i] + r0[i]) * w0 + (l1[i] + r1[i]) * w1
+                                    + (l2[i] + r2[i]) * w2 + (l3[i] + r3[i]) * w3;
+                    }
+                    for (; k <= extent; ++k) {
+                        const float kw = hk[static_cast<size_t>(k)];
+                        const float* l = c_in - k;
+                        const float* r = c_in + k;
+                        for (int i = 0; i < len; ++i) acc[i] += (l[i] + r[i]) * kw;
+                    }
+                    float* dst_in = drow + left_end + base;
+                    for (int i = 0; i < len; ++i) dst_in[i] = acc[i];
+                }
+            }
+            for (int x = right_start; x < w; ++x) {
+                float acc = srow[x] * k0;
+                for (int k = 1; k <= extent; ++k)
+                    acc += (srow[std::max(0, x - k)] + srow[std::min(w - 1, x + k)]) * hk[static_cast<size_t>(k)];
+                drow[x] = acc;
+            }
+        }
+    });
+
+    parallel::rows(h, per_row, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const float* crow = tmp + static_cast<size_t>(y) * w;
+            float* drow = out.data() + static_cast<size_t>(y) * w;
+            for (int x = 0; x < w; ++x) drow[x] = crow[x] * k0;
+            for (int k = 1; k <= extent; ++k) {
+                const float kw = hk[static_cast<size_t>(k)];
+                const float* r0 = tmp + static_cast<size_t>(std::max(0, y - k)) * w;
+                const float* r1 = tmp + static_cast<size_t>(std::min(h - 1, y + k)) * w;
+                for (int x = 0; x < w; ++x) drow[x] += (r0[x] + r1[x]) * kw;
+            }
+            for (int x = 0; x < w; ++x)
+                drow[x] = std::floor(std::clamp(drow[x], 0.0f, 1.0f) * 255.0f + 0.5f) * (1.0f / 255.0f);
+        }
+    });
     return out;
 }
 
-// Grows the shape by `radius` pixels (a separable max filter).
+// Grows the shape by `radius` pixels (separable max filter via van Herk / Gil-Werman, O(1)/px).
 std::vector<float> dilated(const std::vector<float>& a, int w, int h, int radius) {
-    if (radius <= 0) return a;
+    if (radius <= 0 || w <= 0 || h <= 0) return a;
+    const int r = std::min(radius, std::max(w, h));
+    const int B = 2 * r + 1;
     std::vector<float> tmp(a.size()), out(a.size());
-    for (int y = 0; y < h; ++y)
-        for (int x = 0; x < w; ++x) {
-            float m = 0.0f;
-            for (int k = std::max(0, x - radius); k <= std::min(w - 1, x + radius); ++k) m = std::max(m, a[static_cast<size_t>(y) * w + k]);
-            tmp[static_cast<size_t>(y) * w + x] = m;
+
+    parallel::rows(h, static_cast<size_t>(w) * 4, [&](int y0, int y1) {
+        std::vector<float> pref(static_cast<size_t>(w)), suff(static_cast<size_t>(w));
+        for (int y = y0; y < y1; ++y) {
+            const float* row = a.data() + static_cast<size_t>(y) * w;
+            float* drow = tmp.data() + static_cast<size_t>(y) * w;
+            for (int b = 0; b < w; b += B) {
+                const int end = std::min(w, b + B);
+                pref[static_cast<size_t>(b)] = row[b];
+                for (int x = b + 1; x < end; ++x)
+                    pref[static_cast<size_t>(x)] = std::max(pref[static_cast<size_t>(x) - 1], row[x]);
+                suff[static_cast<size_t>(end - 1)] = row[end - 1];
+                for (int x = end - 2; x >= b; --x)
+                    suff[static_cast<size_t>(x)] = std::max(suff[static_cast<size_t>(x) + 1], row[x]);
+            }
+            for (int x = 0; x < w; ++x) {
+                const int lo = std::max(0, x - r);
+                const int hi = std::min(w - 1, x + r);
+                const int blo = lo / B, bhi = hi / B;
+                if (blo < bhi) drow[x] = std::max(suff[static_cast<size_t>(lo)], pref[static_cast<size_t>(hi)]);
+                else if (lo == blo * B) drow[x] = pref[static_cast<size_t>(hi)];
+                else drow[x] = suff[static_cast<size_t>(lo)];
+            }
         }
-    for (int y = 0; y < h; ++y)
-        for (int x = 0; x < w; ++x) {
-            float m = 0.0f;
-            for (int k = std::max(0, y - radius); k <= std::min(h - 1, y + radius); ++k) m = std::max(m, tmp[static_cast<size_t>(k) * w + x]);
-            out[static_cast<size_t>(y) * w + x] = m;
+    });
+
+    const int nblocks = (h + B - 1) / B;
+    std::vector<float> vpref(a.size()), vsuff(a.size());
+    parallel::rows(nblocks, static_cast<size_t>(B) * static_cast<size_t>(w) * 2, [&](int b0, int b1) {
+        for (int blk = b0; blk < b1; ++blk) {
+            const int r0 = blk * B;
+            const int rend = std::min(h, r0 + B);
+            std::memcpy(vpref.data() + static_cast<size_t>(r0) * w,
+                        tmp.data() + static_cast<size_t>(r0) * w,
+                        static_cast<size_t>(w) * sizeof(float));
+            for (int y = r0 + 1; y < rend; ++y) {
+                const float* prev = vpref.data() + static_cast<size_t>(y - 1) * w;
+                const float* cur = tmp.data() + static_cast<size_t>(y) * w;
+                float* dst = vpref.data() + static_cast<size_t>(y) * w;
+                for (int x = 0; x < w; ++x) dst[x] = std::max(prev[x], cur[x]);
+            }
+            std::memcpy(vsuff.data() + static_cast<size_t>(rend - 1) * w,
+                        tmp.data() + static_cast<size_t>(rend - 1) * w,
+                        static_cast<size_t>(w) * sizeof(float));
+            for (int y = rend - 2; y >= r0; --y) {
+                const float* next = vsuff.data() + static_cast<size_t>(y + 1) * w;
+                const float* cur = tmp.data() + static_cast<size_t>(y) * w;
+                float* dst = vsuff.data() + static_cast<size_t>(y) * w;
+                for (int x = 0; x < w; ++x) dst[x] = std::max(next[x], cur[x]);
+            }
         }
+    });
+    parallel::rows(h, static_cast<size_t>(w) * 2, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const int lo = std::max(0, y - r);
+            const int hi = std::min(h - 1, y + r);
+            const int blo = lo / B, bhi = hi / B;
+            float* drow = out.data() + static_cast<size_t>(y) * w;
+            if (blo < bhi) {
+                const float* srow = vsuff.data() + static_cast<size_t>(lo) * w;
+                const float* prow = vpref.data() + static_cast<size_t>(hi) * w;
+                for (int x = 0; x < w; ++x) drow[x] = std::max(srow[x], prow[x]);
+            } else if (lo == blo * B) {
+                std::memcpy(drow, vpref.data() + static_cast<size_t>(hi) * w, static_cast<size_t>(w) * sizeof(float));
+            } else {
+                std::memcpy(drow, vsuff.data() + static_cast<size_t>(lo) * w, static_cast<size_t>(w) * sizeof(float));
+            }
+        }
+    });
     return out;
 }
 
 inline void over(float* d, Color c, float cov) {   // straight-alpha "over" on a float RGBA pixel (0..1)
-    const float sa = (c.a / 255.0f) * std::clamp(cov, 0.0f, 1.0f);
+    const float sa = (c.a * (1.0f / 255.0f)) * std::clamp(cov, 0.0f, 1.0f);
     if (sa <= 0.0f) return;
-    const float da = d[3], oa = sa + da * (1.0f - sa);
-    const float src[3] = {c.r / 255.0f, c.g / 255.0f, c.b / 255.0f};
-    for (int i = 0; i < 3; ++i) d[i] = (src[i] * sa + d[i] * da * (1.0f - sa)) / oa;
+    const float da = d[3];
+    const float dw = da * (1.0f - sa);
+    const float oa = sa + dw;
+    const float inv_oa = 1.0f / oa;
+    const float k = sa * (1.0f / 255.0f);
+    d[0] = (c.r * k + d[0] * dw) * inv_oa;
+    d[1] = (c.g * k + d[1] * dw) * inv_oa;
+    d[2] = (c.b * k + d[2] * dw) * inv_oa;
     d[3] = oa;
 }
 
@@ -132,53 +281,77 @@ Image render_layer_style(const Image& src, int sox, int soy, const LayerStyle& s
     const raster::Rect rp = clip({r.x0 - reach, r.y0 - reach, r.x1 + reach, r.y1 + reach});
     const int pw = rp.x1 - rp.x0, ph = rp.y1 - rp.y0;
     std::vector<float> A(static_cast<size_t>(pw) * ph);
-    for (int y = 0; y < ph; ++y)
-        for (int x = 0; x < pw; ++x) A[static_cast<size_t>(y) * pw + x] = src.get(rp.x0 + x - sox, rp.y0 + y - soy).a / 255.0f;
+    const int src_w = src.width();
+    const uint8_t* src_data = src.data();
+    parallel::rows(ph, static_cast<size_t>(pw), [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const uint8_t* srow = src_data + (static_cast<size_t>(rp.y0 + y - soy) * src_w + (rp.x0 - sox)) * 4;
+            float* arow = A.data() + static_cast<size_t>(y) * pw;
+            for (int x = 0; x < pw; ++x) arow[x] = srow[static_cast<size_t>(x) * 4 + 3] * (1.0f / 255.0f);
+        }
+    });
 
     std::vector<float> shadow, glow, inner, stroked, bevel_blur;
     if (st.drop_shadow) {
         // The shape shifted by the offset, then blurred.
         std::vector<float> shifted(A.size(), 0.0f);
         const int dx = static_cast<int>(std::lround(st.shadow_offset_x)), dy = static_cast<int>(std::lround(st.shadow_offset_y));
-        for (int y = 0; y < ph; ++y)
-            for (int x = 0; x < pw; ++x) {
-                const int sx = x - dx, sy = y - dy;
-                if (sx >= 0 && sy >= 0 && sx < pw && sy < ph) shifted[static_cast<size_t>(y) * pw + x] = A[static_cast<size_t>(sy) * pw + sx];
-            }
+        const int x0 = std::max(0, dx), x1 = std::min(pw, pw + dx);
+        const int y0_s = std::max(0, dy), y1_s = std::min(ph, ph + dy);
+        if (x0 < x1 && y0_s < y1_s) {
+            const size_t copy_bytes = static_cast<size_t>(x1 - x0) * sizeof(float);
+            for (int y = y0_s; y < y1_s; ++y)
+                std::memcpy(shifted.data() + static_cast<size_t>(y) * pw + x0,
+                            A.data() + static_cast<size_t>(y - dy) * pw + (x0 - dx), copy_bytes);
+        }
         shadow = blurred(shifted, pw, ph, st.shadow_blur);
     }
     if (st.outer_glow) glow = blurred(A, pw, ph, st.glow_size);
     if (st.inner_glow) {
         std::vector<float> inv(A.size());
-        for (size_t i = 0; i < A.size(); ++i) inv[i] = 1.0f - A[i];
+        parallel::rows(ph, static_cast<size_t>(pw), [&](int y0, int y1) {
+            for (size_t i = static_cast<size_t>(y0) * pw; i < static_cast<size_t>(y1) * pw; ++i) inv[i] = 1.0f - A[i];
+        });
         inner = blurred(inv, pw, ph, st.inner_glow_size);
     }
     if (st.stroke) stroked = dilated(A, pw, ph, st.stroke_width);
     if (st.bevel) bevel_blur = blurred(A, pw, ph, st.bevel_size);
     const float lx = std::cos(st.bevel_angle * 3.14159265f / 180.0f), ly = -std::sin(st.bevel_angle * 3.14159265f / 180.0f);
 
-    for (int y = r.y0; y < r.y1; ++y)
-        for (int x = r.x0; x < r.x1; ++x) {
-            const int px = x - rp.x0, py = y - rp.y0;
-            const size_t i = static_cast<size_t>(py) * pw + px;
-            const float a = A[i];
-            float d[4] = {0, 0, 0, 0};
-            if (st.drop_shadow) over(d, st.shadow_color, shadow[i] * st.shadow_opacity);
-            if (st.outer_glow) over(d, st.glow_color, glow[i] * (1.0f - a) * st.glow_opacity * 1.5f);
-            if (st.stroke) over(d, st.stroke_color, std::max(stroked[i] - a, 0.0f) * st.stroke_opacity);
-            over(d, src.get(x - sox, y - soy), 1.0f);
-            if (st.inner_glow) over(d, st.inner_glow_color, inner[i] * a * st.inner_glow_opacity * 1.5f);
-            if (st.bevel && a > 0.0f) {
-                // Lit slope of the blurred shape: highlight facing the light, shadow away from it.
-                const float gx = (bevel_blur[std::min<size_t>(i + 1, A.size() - 1)] - bevel_blur[i > 0 ? i - 1 : 0]) * 0.5f;
-                const float gy = (bevel_blur[std::min<size_t>(i + pw, A.size() - 1)] - bevel_blur[i >= static_cast<size_t>(pw) ? i - pw : 0]) * 0.5f;
-                const float lit = (gx * lx + gy * ly) * st.bevel_size * 2.0f * st.bevel_depth;
-                if (lit > 0.0f) over(d, {255, 255, 255, 255}, std::min(lit, 1.0f) * a * 0.9f);
-                else if (lit < 0.0f) over(d, {0, 0, 0, 255}, std::min(-lit, 1.0f) * a * 0.9f);
+    const int out_w = out.width(), out_h = out.height();
+    uint8_t* out_data = out.data();
+    const size_t a_last = A.size() - 1;
+    const size_t pw_sz = static_cast<size_t>(pw);
+    const float bevel_scale = st.bevel_size * 2.0f * st.bevel_depth;
+    parallel::rows(out_h, static_cast<size_t>(out_w) * 4, [&](int ry0, int ry1) {
+        for (int ry = ry0; ry < ry1; ++ry) {
+            const int y = r.y0 + ry;
+            const int py = y - rp.y0;
+            const uint8_t* srow = src_data + (static_cast<size_t>(y - soy) * src_w + (r.x0 - sox)) * 4;
+            uint8_t* orow = out_data + static_cast<size_t>(ry) * out_w * 4;
+            size_t i = static_cast<size_t>(py) * pw_sz + static_cast<size_t>(r.x0 - rp.x0);
+            for (int rx = 0; rx < out_w; ++rx, ++i) {
+                const float a = A[i];
+                float d[4] = {0, 0, 0, 0};
+                if (st.drop_shadow) over(d, st.shadow_color, shadow[i] * st.shadow_opacity);
+                if (st.outer_glow) over(d, st.glow_color, glow[i] * (1.0f - a) * st.glow_opacity * 1.5f);
+                if (st.stroke) over(d, st.stroke_color, std::max(stroked[i] - a, 0.0f) * st.stroke_opacity);
+                const uint8_t* sp = srow + static_cast<size_t>(rx) * 4;
+                over(d, {sp[0], sp[1], sp[2], sp[3]}, 1.0f);
+                if (st.inner_glow) over(d, st.inner_glow_color, inner[i] * a * st.inner_glow_opacity * 1.5f);
+                if (st.bevel && a > 0.0f) {
+                    // Lit slope of the blurred shape: highlight facing the light, shadow away from it.
+                    const float gx = (bevel_blur[std::min<size_t>(i + 1, a_last)] - bevel_blur[i > 0 ? i - 1 : 0]) * 0.5f;
+                    const float gy = (bevel_blur[std::min<size_t>(i + pw_sz, a_last)] - bevel_blur[i >= pw_sz ? i - pw_sz : 0]) * 0.5f;
+                    const float lit = (gx * lx + gy * ly) * bevel_scale;
+                    if (lit > 0.0f) over(d, {255, 255, 255, 255}, std::min(lit, 1.0f) * a * 0.9f);
+                    else if (lit < 0.0f) over(d, {0, 0, 0, 255}, std::min(-lit, 1.0f) * a * 0.9f);
+                }
+                uint8_t* o = orow + static_cast<size_t>(rx) * 4;
+                for (int c = 0; c < 4; ++c) o[c] = static_cast<uint8_t>(std::clamp(d[c], 0.0f, 1.0f) * 255.0f + 0.5f);
             }
-            uint8_t* o = out.data() + (static_cast<size_t>(y - r.y0) * out.width() + (x - r.x0)) * 4;
-            for (int c = 0; c < 4; ++c) o[c] = static_cast<uint8_t>(std::clamp(d[c], 0.0f, 1.0f) * 255.0f + 0.5f);
         }
+    });
     return out;
 }
 

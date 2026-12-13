@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <memory>
 
 namespace firn::raster16 {
 
@@ -185,36 +186,123 @@ float cubic(float t) { t = std::abs(t); return t < 1 ? 1.5f * t * t * t - 2.5f *
 }  // namespace
 
 void gaussian_blur(Image16& img, float radius) {
-    if (radius <= 0.0f) return;
-    Planes p(img);
-    const int r = std::max(1, static_cast<int>(std::ceil(radius * 3)));
-    std::vector<float> k(static_cast<size_t>(2 * r + 1));
-    float sum = 0;
-    for (int i = -r; i <= r; ++i) { k[static_cast<size_t>(i + r)] = std::exp(-(i * i) / (2.0f * radius * radius)); sum += k[static_cast<size_t>(i + r)]; }
-    for (float& x : k) x /= sum;
-    // Both passes are row-independent: each reads one buffer and writes
-    // another, so the bands cannot see each other's work.
-    Planes tmp(p.w, p.h);
-    const size_t per_row = static_cast<size_t>(p.w) * static_cast<size_t>(2 * r + 1) * 4;
-    parallel::rows(p.h, per_row, [&](int y0, int y1) {
-        for (int y = y0; y < y1; ++y)
-            for (int x = 0; x < p.w; ++x)
-                for (int c = 0; c < 4; ++c) {
-                    float acc = 0;
-                    for (int i = -r; i <= r; ++i) acc += p.v[(static_cast<size_t>(y) * p.w + std::clamp(x + i, 0, p.w - 1)) * 4 + c] * k[static_cast<size_t>(i + r)];
-                    tmp.v[(static_cast<size_t>(y) * p.w + x) * 4 + c] = acc;
+    const int w = img.width(), h = img.height();
+    if (radius <= 0.0f || w == 0 || h == 0) return;
+    const int r = std::max(1, static_cast<int>(std::ceil(radius * 3.0f)));
+    std::vector<float> hk(static_cast<size_t>(r) + 1);
+    hk[0] = 1.0f;
+    float sum = 1.0f;
+    const float inv_2s2 = -0.5f / (radius * radius);
+    for (int i = 1; i <= r; ++i) {
+        const float v = std::exp(static_cast<float>(i * i) * inv_2s2);
+        hk[static_cast<size_t>(i)] = v;
+        sum += 2.0f * v;
+    }
+    const float inv_sum = 1.0f / sum;
+    for (float& x : hk) x *= inv_sum;
+    const float k0 = hk[0];
+
+    const size_t stride = static_cast<size_t>(w) * 4;
+    std::unique_ptr<float[]> tmp_buf(new float[static_cast<size_t>(h) * stride]);
+    float* tmp = tmp_buf.get();
+    const uint16_t* src = img.data();
+    const size_t per_row = static_cast<size_t>(w) * static_cast<size_t>(2 * r + 1) * 4;
+    const int left_end = std::min(r, w);
+    const int right_start = std::max(left_end, w - r);
+
+    parallel::rows(h, per_row, [&](int y0, int y1) {
+        std::vector<float> row_pre(stride);
+        float* rp = row_pre.data();
+        for (int y = y0; y < y1; ++y) {
+            const uint16_t* srow = src + static_cast<size_t>(y) * stride;
+            for (int x = 0; x < w; ++x) {
+                const uint16_t* s = srow + static_cast<size_t>(x) * 4;
+                float* p = rp + static_cast<size_t>(x) * 4;
+                const float a = f16(s[3]);
+                p[0] = f16(s[0]) * a; p[1] = f16(s[1]) * a; p[2] = f16(s[2]) * a; p[3] = a;
+            }
+            float* drow = tmp + static_cast<size_t>(y) * stride;
+            auto blur_border = [&](int x) {
+                const float* c = rp + static_cast<size_t>(x) * 4;
+                float a0 = c[0] * k0, a1 = c[1] * k0, a2 = c[2] * k0, a3 = c[3] * k0;
+                for (int k = 1; k <= r; ++k) {
+                    const float kw = hk[static_cast<size_t>(k)];
+                    const float* l = rp + static_cast<size_t>(std::max(0, x - k)) * 4;
+                    const float* rr = rp + static_cast<size_t>(std::min(w - 1, x + k)) * 4;
+                    a0 += (l[0] + rr[0]) * kw; a1 += (l[1] + rr[1]) * kw;
+                    a2 += (l[2] + rr[2]) * kw; a3 += (l[3] + rr[3]) * kw;
                 }
-    });
-    parallel::rows(p.h, per_row, [&](int y0, int y1) {
-        for (int y = y0; y < y1; ++y)
-            for (int x = 0; x < p.w; ++x)
-                for (int c = 0; c < 4; ++c) {
-                    float acc = 0;
-                    for (int i = -r; i <= r; ++i) acc += tmp.v[(static_cast<size_t>(std::clamp(y + i, 0, p.h - 1)) * p.w + x) * 4 + c] * k[static_cast<size_t>(i + r)];
-                    p.v[(static_cast<size_t>(y) * p.w + x) * 4 + c] = acc;
+                float* d = drow + static_cast<size_t>(x) * 4;
+                d[0] = a0; d[1] = a1; d[2] = a2; d[3] = a3;
+            };
+            for (int x = 0; x < left_end; ++x) blur_border(x);
+            if (left_end < right_start) {
+                constexpr size_t kTile = 512;
+                float acc[kTile];
+                const size_t i0 = static_cast<size_t>(left_end) * 4;
+                const size_t total = static_cast<size_t>(right_start - left_end) * 4;
+                for (size_t base = 0; base < total; base += kTile) {
+                    const size_t len = std::min(kTile, total - base);
+                    const float* c_in = rp + i0 + base;
+                    for (size_t i = 0; i < len; ++i) acc[i] = c_in[i] * k0;
+                    int k = 1;
+                    for (; k + 3 <= r; k += 4) {
+                        const float w0 = hk[static_cast<size_t>(k)];
+                        const float w1 = hk[static_cast<size_t>(k + 1)];
+                        const float w2 = hk[static_cast<size_t>(k + 2)];
+                        const float w3 = hk[static_cast<size_t>(k + 3)];
+                        const size_t off = static_cast<size_t>(k) * 4;
+                        const float* l0 = c_in - off;      const float* rr0 = c_in + off;
+                        const float* l1 = l0 - 4;          const float* rr1 = rr0 + 4;
+                        const float* l2 = l0 - 8;          const float* rr2 = rr0 + 8;
+                        const float* l3 = l0 - 12;         const float* rr3 = rr0 + 12;
+                        for (size_t i = 0; i < len; ++i)
+                            acc[i] += (l0[i] + rr0[i]) * w0 + (l1[i] + rr1[i]) * w1
+                                    + (l2[i] + rr2[i]) * w2 + (l3[i] + rr3[i]) * w3;
+                    }
+                    for (; k <= r; ++k) {
+                        const float kw = hk[static_cast<size_t>(k)];
+                        const size_t off = static_cast<size_t>(k) * 4;
+                        const float* l = c_in - off;
+                        const float* rr = c_in + off;
+                        for (size_t i = 0; i < len; ++i) acc[i] += (l[i] + rr[i]) * kw;
+                    }
+                    float* dst_in = drow + i0 + base;
+                    for (size_t i = 0; i < len; ++i) dst_in[i] = acc[i];
                 }
+            }
+            for (int x = right_start; x < w; ++x) blur_border(x);
+        }
     });
-    img = p.to_image();
+
+    uint16_t* out = img.data();
+    parallel::rows(h, per_row, [&](int y0, int y1) {
+        std::vector<float> acc_buf(stride);
+        float* acc = acc_buf.data();
+        for (int y = y0; y < y1; ++y) {
+            const float* crow = tmp + static_cast<size_t>(y) * stride;
+            for (size_t i = 0; i < stride; ++i) acc[i] = crow[i] * k0;
+            for (int k = 1; k <= r; ++k) {
+                const float kw = hk[static_cast<size_t>(k)];
+                const float* r0 = tmp + static_cast<size_t>(std::max(0, y - k)) * stride;
+                const float* r1 = tmp + static_cast<size_t>(std::min(h - 1, y + k)) * stride;
+                for (size_t i = 0; i < stride; ++i) acc[i] += (r0[i] + r1[i]) * kw;
+            }
+            uint16_t* drow = out + static_cast<size_t>(y) * stride;
+            for (int x = 0; x < w; ++x) {
+                const float* p = acc + static_cast<size_t>(x) * 4;
+                uint16_t* d = drow + static_cast<size_t>(x) * 4;
+                const float a = std::clamp(p[3], 0.0f, 1.0f);
+                if (a > 0.0f) {
+                    const float inv_a = 1.0f / a;
+                    d[0] = q16(p[0] * inv_a); d[1] = q16(p[1] * inv_a); d[2] = q16(p[2] * inv_a);
+                } else {
+                    d[0] = d[1] = d[2] = 0;
+                }
+                d[3] = q16(a);
+            }
+        }
+    });
 }
 
 Image16 crop(const Image16& src, raster::Rect r) {
@@ -233,38 +321,40 @@ Image16 resample(const Image16& src, int w, int h, raster::Filter filter) {
     const Planes p(src);
     Planes out(w, h);
     const float sx = static_cast<float>(src.width()) / w, sy = static_cast<float>(src.height()) / h;
-    for (int y = 0; y < h; ++y)
-        for (int x = 0; x < w; ++x) {
-            const float fx = (x + 0.5f) * sx - 0.5f, fy = (y + 0.5f) * sy - 0.5f;
-            float* d = out.v.data() + (static_cast<size_t>(y) * w + x) * 4;
-            if (filter == raster::Filter::Nearest) {
-                const int px = std::clamp(static_cast<int>(std::floor(fx + 0.5f)), 0, src.width() - 1), py = std::clamp(static_cast<int>(std::floor(fy + 0.5f)), 0, src.height() - 1);
-                std::memcpy(d, p.v.data() + (static_cast<size_t>(py) * src.width() + px) * 4, 16);
-            } else if (filter == raster::Filter::Bilinear || sx < 1.0f || sy < 1.0f) {
-                p.sample_bilinear(fx, fy, d);
-                if (filter != raster::Filter::Bilinear && (sx < 1.0f || sy < 1.0f)) {
-                    // Bicubic upsampling.
-                    const int x0 = static_cast<int>(std::floor(fx)), y0 = static_cast<int>(std::floor(fy));
-                    float acc[4] = {0, 0, 0, 0}, wsum = 0;
-                    for (int j = -1; j <= 2; ++j)
-                        for (int i = -1; i <= 2; ++i) {
-                            const int px = std::clamp(x0 + i, 0, src.width() - 1), py = std::clamp(y0 + j, 0, src.height() - 1);
-                            const float wt = cubic(fx - (x0 + i)) * cubic(fy - (y0 + j));
-                            const float* s = p.v.data() + (static_cast<size_t>(py) * src.width() + px) * 4;
-                            for (int c = 0; c < 4; ++c) acc[c] += s[c] * wt;
-                            wsum += wt;
-                        }
-                    if (wsum > 0) for (int c = 0; c < 4; ++c) d[c] = acc[c] / wsum;
+    parallel::rows(h, static_cast<size_t>(w) * 4, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y)
+            for (int x = 0; x < w; ++x) {
+                const float fx = (x + 0.5f) * sx - 0.5f, fy = (y + 0.5f) * sy - 0.5f;
+                float* d = out.v.data() + (static_cast<size_t>(y) * w + x) * 4;
+                if (filter == raster::Filter::Nearest) {
+                    const int px = std::clamp(static_cast<int>(std::floor(fx + 0.5f)), 0, src.width() - 1), py = std::clamp(static_cast<int>(std::floor(fy + 0.5f)), 0, src.height() - 1);
+                    std::memcpy(d, p.v.data() + (static_cast<size_t>(py) * src.width() + px) * 4, 16);
+                } else if (filter == raster::Filter::Bilinear || sx < 1.0f || sy < 1.0f) {
+                    p.sample_bilinear(fx, fy, d);
+                    if (filter != raster::Filter::Bilinear && (sx < 1.0f || sy < 1.0f)) {
+                        // Bicubic upsampling.
+                        const int x0 = static_cast<int>(std::floor(fx)), y0i = static_cast<int>(std::floor(fy));
+                        float acc[4] = {0, 0, 0, 0}, wsum = 0;
+                        for (int j = -1; j <= 2; ++j)
+                            for (int i = -1; i <= 2; ++i) {
+                                const int px = std::clamp(x0 + i, 0, src.width() - 1), py = std::clamp(y0i + j, 0, src.height() - 1);
+                                const float wt = cubic(fx - (x0 + i)) * cubic(fy - (y0i + j));
+                                const float* s = p.v.data() + (static_cast<size_t>(py) * src.width() + px) * 4;
+                                for (int c = 0; c < 4; ++c) acc[c] += s[c] * wt;
+                                wsum += wt;
+                            }
+                        if (wsum > 0) for (int c = 0; c < 4; ++c) d[c] = acc[c] / wsum;
+                    }
+                } else {
+                    // Box average when shrinking.
+                    const int x0 = std::max(0, static_cast<int>(x * sx)), x1 = std::min(src.width(), std::max(x0 + 1, static_cast<int>((x + 1) * sx)));
+                    const int y0i = std::max(0, static_cast<int>(y * sy)), y1i = std::min(src.height(), std::max(y0i + 1, static_cast<int>((y + 1) * sy)));
+                    float acc[4] = {0, 0, 0, 0}; int n = 0;
+                    for (int py = y0i; py < y1i; ++py) for (int px = x0; px < x1; ++px) { const float* s = p.v.data() + (static_cast<size_t>(py) * src.width() + px) * 4; for (int c = 0; c < 4; ++c) acc[c] += s[c]; ++n; }
+                    for (int c = 0; c < 4; ++c) d[c] = n ? acc[c] / n : 0;
                 }
-            } else {
-                // Box average when shrinking.
-                const int x0 = std::max(0, static_cast<int>(x * sx)), x1 = std::min(src.width(), std::max(x0 + 1, static_cast<int>((x + 1) * sx)));
-                const int y0 = std::max(0, static_cast<int>(y * sy)), y1 = std::min(src.height(), std::max(y0 + 1, static_cast<int>((y + 1) * sy)));
-                float acc[4] = {0, 0, 0, 0}; int n = 0;
-                for (int py = y0; py < y1; ++py) for (int px = x0; px < x1; ++px) { const float* s = p.v.data() + (static_cast<size_t>(py) * src.width() + px) * 4; for (int c = 0; c < 4; ++c) acc[c] += s[c]; ++n; }
-                for (int c = 0; c < 4; ++c) d[c] = n ? acc[c] / n : 0;
             }
-        }
+    });
     return out.to_image();
 }
 

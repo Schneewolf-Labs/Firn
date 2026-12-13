@@ -1,9 +1,11 @@
 #include "firn/mask.h"
+#include "firn/parallel.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <memory>
 
 namespace firn {
 
@@ -271,23 +273,102 @@ void feather(Mask& m, float radius) {
     if (radius <= 0.0f || m.empty()) return;
     const float sigma = radius * 0.5f;
     const int extent = std::max(1, static_cast<int>(std::ceil(sigma * 3.0f)));
-    std::vector<float> kernel(2 * extent + 1);
-    float sum = 0.0f;
-    for (int i = -extent; i <= extent; ++i) { kernel[i + extent] = std::exp(-(i * i) / (2.0f * sigma * sigma)); sum += kernel[i + extent]; }
-    for (float& k : kernel) k /= sum;
-    std::vector<float> tmp(m.size());
-    for (int y = 0; y < h; ++y)
-        for (int x = 0; x < w; ++x) {
-            float a = 0.0f;
-            for (int k = -extent; k <= extent; ++k) a += m.at(std::clamp(x + k, 0, w - 1), y) * kernel[k + extent];
-            tmp[static_cast<size_t>(y) * w + x] = a;
+    std::vector<float> hk(static_cast<size_t>(extent) + 1);
+    hk[0] = 1.0f;
+    float sum = 1.0f;
+    const float inv_2s2 = -0.5f / (sigma * sigma);
+    for (int i = 1; i <= extent; ++i) {
+        const float v = std::exp(static_cast<float>(i * i) * inv_2s2);
+        hk[static_cast<size_t>(i)] = v;
+        sum += 2.0f * v;
+    }
+    const float inv_sum = 1.0f / sum;
+    for (float& k : hk) k *= inv_sum;
+    const float k0 = hk[0];
+
+    std::unique_ptr<float[]> tmp_buf(new float[m.size()]);
+    float* tmp = tmp_buf.get();
+    const uint8_t* src = m.data();
+    const size_t per_row = static_cast<size_t>(w) * static_cast<size_t>(2 * extent + 1);
+    const int left_end = std::min(extent, w);
+    const int right_start = std::max(left_end, w - extent);
+
+    parallel::rows(h, per_row, [&](int y0, int y1) {
+        std::vector<float> row_f(static_cast<size_t>(w));
+        float* rf = row_f.data();
+        for (int y = y0; y < y1; ++y) {
+            const uint8_t* srow = src + static_cast<size_t>(y) * w;
+            for (int x = 0; x < w; ++x) rf[x] = static_cast<float>(srow[x]);
+            float* drow = tmp + static_cast<size_t>(y) * w;
+            for (int x = 0; x < left_end; ++x) {
+                float a = rf[x] * k0;
+                for (int k = 1; k <= extent; ++k)
+                    a += (rf[std::max(0, x - k)] + rf[std::min(w - 1, x + k)]) * hk[static_cast<size_t>(k)];
+                drow[x] = a;
+            }
+            if (left_end < right_start) {
+                constexpr int kTile = 512;
+                float acc[kTile];
+                const int total = right_start - left_end;
+                for (int base = 0; base < total; base += kTile) {
+                    const int len = std::min(kTile, total - base);
+                    const float* c_in = rf + left_end + base;
+                    for (int i = 0; i < len; ++i) acc[i] = c_in[i] * k0;
+                    int k = 1;
+                    for (; k + 3 <= extent; k += 4) {
+                        const float w0 = hk[static_cast<size_t>(k)];
+                        const float w1 = hk[static_cast<size_t>(k + 1)];
+                        const float w2 = hk[static_cast<size_t>(k + 2)];
+                        const float w3 = hk[static_cast<size_t>(k + 3)];
+                        const float* l0 = c_in - k;     const float* r0 = c_in + k;
+                        const float* l1 = l0 - 1;       const float* r1 = r0 + 1;
+                        const float* l2 = l0 - 2;       const float* r2 = r0 + 2;
+                        const float* l3 = l0 - 3;       const float* r3 = r0 + 3;
+                        for (int i = 0; i < len; ++i)
+                            acc[i] += (l0[i] + r0[i]) * w0 + (l1[i] + r1[i]) * w1
+                                    + (l2[i] + r2[i]) * w2 + (l3[i] + r3[i]) * w3;
+                    }
+                    for (; k <= extent; ++k) {
+                        const float kw = hk[static_cast<size_t>(k)];
+                        const float* l = c_in - k;
+                        const float* r = c_in + k;
+                        for (int i = 0; i < len; ++i) acc[i] += (l[i] + r[i]) * kw;
+                    }
+                    float* dst_in = drow + left_end + base;
+                    for (int i = 0; i < len; ++i) dst_in[i] = acc[i];
+                }
+            }
+            for (int x = right_start; x < w; ++x) {
+                float a = rf[x] * k0;
+                for (int k = 1; k <= extent; ++k)
+                    a += (rf[std::max(0, x - k)] + rf[std::min(w - 1, x + k)]) * hk[static_cast<size_t>(k)];
+                drow[x] = a;
+            }
         }
-    for (int y = 0; y < h; ++y)
-        for (int x = 0; x < w; ++x) {
-            float a = 0.0f;
-            for (int k = -extent; k <= extent; ++k) a += tmp[static_cast<size_t>(std::clamp(y + k, 0, h - 1)) * w + x] * kernel[k + extent];
-            m.at(x, y) = static_cast<uint8_t>(std::clamp(a, 0.0f, 255.0f) + 0.5f);
+    });
+
+    uint8_t* out = m.data();
+    parallel::rows(h, per_row, [&](int y0, int y1) {
+        constexpr int kTile = 1024;
+        float acc[kTile];
+        for (int y = y0; y < y1; ++y) {
+            const float* crow = tmp + static_cast<size_t>(y) * w;
+            uint8_t* drow = out + static_cast<size_t>(y) * w;
+            for (int base = 0; base < w; base += kTile) {
+                const int len = std::min(kTile, w - base);
+                const float* ctile = crow + base;
+                for (int i = 0; i < len; ++i) acc[i] = ctile[i] * k0;
+                for (int k = 1; k <= extent; ++k) {
+                    const float kw = hk[static_cast<size_t>(k)];
+                    const float* r0 = tmp + static_cast<size_t>(std::max(0, y - k)) * w + base;
+                    const float* r1 = tmp + static_cast<size_t>(std::min(h - 1, y + k)) * w + base;
+                    for (int i = 0; i < len; ++i) acc[i] += (r0[i] + r1[i]) * kw;
+                }
+                uint8_t* dtile = drow + base;
+                for (int i = 0; i < len; ++i) dtile[i] = static_cast<uint8_t>(std::clamp(acc[i], 0.0f, 255.0f) + 0.5f);
+            }
         }
+    });
 }
 
 namespace {
