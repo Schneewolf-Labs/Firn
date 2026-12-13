@@ -75,6 +75,13 @@ namespace blend {
 // pseudo-random value used by Dissolve.
 void pixel(uint8_t* dst, const uint8_t* src, float opacity, BlendMode mode, uint32_t hash);
 
+// Composite a contiguous horizontal span of `count` straight-alpha RGBA8
+// pixels from `src` over `dst`. `mask_row` (length `count`) and `ranges` are
+// optional (nullptr = unmasked / identity). `x0` and `y` are document
+// coordinates used by Dissolve.
+void row(uint8_t* dst, const uint8_t* src, const uint8_t* mask_row, int count,
+         float opacity, BlendMode mode, int x0, int y, const BlendRanges* ranges = nullptr);
+
 // Small, fast, decorrelated hash of a pixel position for Dissolve.
 inline uint32_t position_hash(int x, int y) {
     uint32_t h = static_cast<uint32_t>(x) * 0x9E3779B1u ^ static_cast<uint32_t>(y) * 0x85EBCA77u;

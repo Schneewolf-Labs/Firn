@@ -1,13 +1,16 @@
 #include "firn/image.h"
 
 #include <cassert>
+#include <cstring>
 
 namespace firn {
 
 Image::Image(int width, int height, Color fill)
     : width_(width), height_(height), pixels_(static_cast<size_t>(width) * height * 4) {
     assert(width >= 0 && height >= 0);
-    this->fill(fill);
+    if (fill.r != 0 || fill.g != 0 || fill.b != 0 || fill.a != 0) {
+        this->fill(fill);
+    }
 }
 
 Color Image::get(int x, int y) const {
@@ -23,18 +26,29 @@ void Image::set(int x, int y, Color c) {
 }
 
 void Image::fill(Color c) {
-    for (size_t i = 0; i < pixels_.size(); i += 4) {
-        pixels_[i + 0] = c.r;
-        pixels_[i + 1] = c.g;
-        pixels_[i + 2] = c.b;
-        pixels_[i + 3] = c.a;
+    if (pixels_.empty()) return;
+    if (c.r == c.g && c.g == c.b && c.b == c.a) {
+        std::memset(pixels_.data(), c.r, pixels_.size());
+        return;
+    }
+    const uint8_t px[4] = {c.r, c.g, c.b, c.a};
+    uint32_t word;
+    std::memcpy(&word, px, 4);
+    uint8_t* p = pixels_.data();
+    const size_t n = pixels_.size();
+    for (size_t i = 0; i < n; i += 4) {
+        std::memcpy(p + i, &word, 4);
     }
 }
 
 
 Image16::Image16(int width, int height, uint16_t r, uint16_t g, uint16_t b, uint16_t a)
     : width_(width), height_(height), pixels_(static_cast<size_t>(width) * height * 4) {
-    for (size_t i = 0; i < pixels_.size(); i += 4) { pixels_[i] = r; pixels_[i + 1] = g; pixels_[i + 2] = b; pixels_[i + 3] = a; }
+    if (r != 0 || g != 0 || b != 0 || a != 0) {
+        for (size_t i = 0; i < pixels_.size(); i += 4) {
+            pixels_[i] = r; pixels_[i + 1] = g; pixels_[i + 2] = b; pixels_[i + 3] = a;
+        }
+    }
 }
 
 Image to_image8(const Image16& deep) {
