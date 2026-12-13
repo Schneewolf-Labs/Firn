@@ -16,13 +16,50 @@ using detail::remap;
 
 
 void convolve3(Image& img, const float kernel[9], float divisor, float bias) {
+    const int w = img.width(), h = img.height();
+    if (w <= 0 || h <= 0) return;
     if (divisor == 0.0f) divisor = 1.0f;
-    rgb_pass(img, [&](int x, int y, auto at, float* out) {
-        for (int c = 0; c < 3; ++c) {
-            float acc = 0.0f;
-            for (int j = -1; j <= 1; ++j)
-                for (int i = -1; i <= 1; ++i) acc += at(x + i, y + j)[c] * kernel[(j + 1) * 3 + (i + 1)];
-            out[c] = acc / divisor + bias;
+    const float inv_div = 1.0f / divisor;
+    float k[9];
+    for (int i = 0; i < 9; ++i) k[i] = kernel[i] * inv_div;
+    const Image src = img;
+    const uint8_t* sdata = src.data();
+    uint8_t* ddata = img.data();
+    const size_t stride = static_cast<size_t>(w) * 4;
+    parallel::rows(h, static_cast<size_t>(w) * 8, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const uint8_t* r0 = sdata + static_cast<size_t>(std::max(0, y - 1)) * stride;
+            const uint8_t* r1 = sdata + static_cast<size_t>(y) * stride;
+            const uint8_t* r2 = sdata + static_cast<size_t>(std::min(h - 1, y + 1)) * stride;
+            uint8_t* dst = ddata + static_cast<size_t>(y) * stride;
+            auto eval_border = [&](int x) {
+                const size_t xl = static_cast<size_t>(std::max(0, x - 1)) * 4;
+                const size_t xc = static_cast<size_t>(x) * 4;
+                const size_t xr = static_cast<size_t>(std::min(w - 1, x + 1)) * 4;
+                for (int c = 0; c < 3; ++c) {
+                    const float acc =
+                        r0[xl + c] * k[0] + r0[xc + c] * k[1] + r0[xr + c] * k[2] +
+                        r1[xl + c] * k[3] + r1[xc + c] * k[4] + r1[xr + c] * k[5] +
+                        r2[xl + c] * k[6] + r2[xc + c] * k[7] + r2[xr + c] * k[8];
+                    dst[xc + c] = clamp8(acc + bias);
+                }
+            };
+            eval_border(0);
+            for (int x = 1; x < w - 1; ++x) {
+                const size_t xc = static_cast<size_t>(x) * 4;
+                const uint8_t* p0 = r0 + xc;
+                const uint8_t* p1 = r1 + xc;
+                const uint8_t* p2 = r2 + xc;
+                uint8_t* out = dst + xc;
+                for (int c = 0; c < 3; ++c) {
+                    const float acc =
+                        p0[c - 4] * k[0] + p0[c] * k[1] + p0[c + 4] * k[2] +
+                        p1[c - 4] * k[3] + p1[c] * k[4] + p1[c + 4] * k[5] +
+                        p2[c - 4] * k[6] + p2[c] * k[7] + p2[c + 4] * k[8];
+                    out[c] = clamp8(acc + bias);
+                }
+            }
+            if (w > 1) eval_border(w - 1);
         }
     });
 }
@@ -56,58 +93,184 @@ void unsharp_mask(Image& img, float radius, int strength, int clipping) {
     Image blurred = img;
     raster::gaussian_blur(blurred, radius);
     const float amount = strength / 100.0f;
+    const int w = img.width(), h = img.height();
     uint8_t* p = img.data();
     const uint8_t* b = blurred.data();
-    for (size_t i = 0; i < img.size_bytes(); i += 4)
-        for (int c = 0; c < 3; ++c) {
-            const int diff = p[i + c] - b[i + c];
-            if (std::abs(diff) < clipping) continue;
-            p[i + c] = clamp8(p[i + c] + diff * amount);
-        }
+    const size_t stride = static_cast<size_t>(w) * 4;
+    parallel::rows(h, static_cast<size_t>(w) * 4, [&](int y0, int y1) {
+        const size_t i0 = static_cast<size_t>(y0) * stride;
+        const size_t i1 = static_cast<size_t>(y1) * stride;
+        for (size_t i = i0; i < i1; i += 4)
+            for (int c = 0; c < 3; ++c) {
+                const int diff = static_cast<int>(p[i + c]) - static_cast<int>(b[i + c]);
+                if (std::abs(diff) < clipping) continue;
+                p[i + c] = clamp8(p[i + c] + diff * amount);
+            }
+    });
 }
 
 void median(Image& img, int radius) {
+    const int w = img.width(), h = img.height();
+    if (w <= 0 || h <= 0) return;
     radius = std::max(1, radius);
-    rgb_pass(img, [&](int x, int y, auto at, float* out) {
-        // The window lives here rather than outside the lambda: rgb_pass
-        // runs rows on several threads, and one shared buffer would be a
-        // race.
-        std::vector<uint8_t> win;
-        win.reserve(static_cast<size_t>(2 * radius + 1) * (2 * radius + 1));
-        for (int c = 0; c < 3; ++c) {
-            win.clear();
-            for (int j = -radius; j <= radius; ++j)
-                for (int i = -radius; i <= radius; ++i) win.push_back(at(x + i, y + j)[c]);
-            std::nth_element(win.begin(), win.begin() + win.size() / 2, win.end());
-            out[c] = win[win.size() / 2];
+    const int span = 2 * radius + 1;
+    const int half = (span * span) / 2;
+    const Image src = img;
+    const uint8_t* sdata = src.data();
+    uint8_t* ddata = img.data();
+    const size_t stride = static_cast<size_t>(w) * 4;
+
+    // Huang's sliding-column 2-level histogram (16 coarse + 256 fine bins per
+    // RGB channel): O(r) per pixel, zero heap allocations per pixel, bit-exact.
+    parallel::rows(h, static_cast<size_t>(w) * static_cast<size_t>(span) * 2, [&](int y0, int y1) {
+        std::vector<const uint8_t*> rows(static_cast<size_t>(span));
+        int32_t fine[3][256];
+        int32_t coarse[3][16];
+        auto find_med = [half](const int32_t* c_bins, const int32_t* f_bins) -> uint8_t {
+            int32_t acc = 0;
+            int b = 0;
+            while (b < 15 && acc + c_bins[b] <= half) { acc += c_bins[b]; ++b; }
+            int v = b << 4;
+            while (acc + f_bins[v] <= half) { acc += f_bins[v]; ++v; }
+            return static_cast<uint8_t>(v);
+        };
+        for (int y = y0; y < y1; ++y) {
+            for (int j = 0; j < span; ++j) {
+                const int sy = std::clamp(y + j - radius, 0, h - 1);
+                rows[static_cast<size_t>(j)] = sdata + static_cast<size_t>(sy) * stride;
+            }
+            std::memset(fine, 0, sizeof(fine));
+            std::memset(coarse, 0, sizeof(coarse));
+            // Initial window centered at x = 0: column 0 repeats (radius + 1) times.
+            const int32_t w0 = radius + 1;
+            for (int j = 0; j < span; ++j) {
+                const uint8_t* p0 = rows[static_cast<size_t>(j)];
+                for (int c = 0; c < 3; ++c) {
+                    const uint8_t v = p0[c];
+                    fine[c][v] += w0;
+                    coarse[c][v >> 4] += w0;
+                }
+            }
+            for (int k = 1; k <= radius; ++k) {
+                const size_t off = static_cast<size_t>(std::min(k, w - 1)) * 4;
+                for (int j = 0; j < span; ++j) {
+                    const uint8_t* pk = rows[static_cast<size_t>(j)] + off;
+                    for (int c = 0; c < 3; ++c) {
+                        const uint8_t v = pk[c];
+                        ++fine[c][v];
+                        ++coarse[c][v >> 4];
+                    }
+                }
+            }
+            uint8_t* drow = ddata + static_cast<size_t>(y) * stride;
+            for (int x = 0; x < w; ++x) {
+                uint8_t* out = drow + static_cast<size_t>(x) * 4;
+                out[0] = find_med(coarse[0], fine[0]);
+                out[1] = find_med(coarse[1], fine[1]);
+                out[2] = find_med(coarse[2], fine[2]);
+                if (x + 1 < w) {
+                    const int add_x = std::min(x + radius + 1, w - 1);
+                    const int drop_x = std::max(x - radius, 0);
+                    if (add_x != drop_x) {
+                        const size_t aoff = static_cast<size_t>(add_x) * 4;
+                        const size_t doff = static_cast<size_t>(drop_x) * 4;
+                        for (int j = 0; j < span; ++j) {
+                            const uint8_t* pa = rows[static_cast<size_t>(j)] + aoff;
+                            const uint8_t* pb = rows[static_cast<size_t>(j)] + doff;
+                            for (int c = 0; c < 3; ++c) {
+                                const uint8_t va = pa[c], vb = pb[c];
+                                ++fine[c][va]; ++coarse[c][va >> 4];
+                                --fine[c][vb]; --coarse[c][vb >> 4];
+                            }
+                        }
+                    }
+                }
+            }
         }
     });
 }
 
 void motion_blur(Image& img, float angle_degrees, int strength) {
+    const int w = img.width(), h = img.height();
+    if (w <= 0 || h <= 0) return;
     const int n = std::max(1, strength);
     const float rad = angle_degrees * 3.14159265f / 180.0f;
     const float dx = std::cos(rad), dy = -std::sin(rad);  // screen space: angle 0 = right, 90 = up
     // Premultiplied so transparent pixels don't darken the streak.
+    // Precompute integer tap offsets once: for x >= 0, clamp(lround(x + t), 0, w-1)
+    // equals clamp(x + floor(t + 0.5), 0, w-1).
+    std::vector<int> ox(static_cast<size_t>(n)), oy(static_cast<size_t>(n));
+    std::vector<ptrdiff_t> boff(static_cast<size_t>(n));
+    int min_ox = 0, max_ox = 0, min_oy = 0, max_oy = 0;
+    const ptrdiff_t stride = static_cast<ptrdiff_t>(w) * 4;
+    for (int k = 0; k < n; ++k) {
+        ox[static_cast<size_t>(k)] = static_cast<int>(std::floor(dx * k + 0.5f));
+        oy[static_cast<size_t>(k)] = static_cast<int>(std::floor(dy * k + 0.5f));
+        min_ox = std::min(min_ox, ox[static_cast<size_t>(k)]);
+        max_ox = std::max(max_ox, ox[static_cast<size_t>(k)]);
+        min_oy = std::min(min_oy, oy[static_cast<size_t>(k)]);
+        max_oy = std::max(max_oy, oy[static_cast<size_t>(k)]);
+        boff[static_cast<size_t>(k)] = static_cast<ptrdiff_t>(oy[static_cast<size_t>(k)]) * stride
+                                     + static_cast<ptrdiff_t>(ox[static_cast<size_t>(k)]) * 4;
+    }
+    const int x_lo = std::clamp(-min_ox, 0, w);
+    const int x_hi = std::clamp(w - max_ox, x_lo, w);
+    const int y_lo = std::clamp(-min_oy, 0, h);
+    const int y_hi = std::clamp(h - max_oy, y_lo, h);
+
     const Image src = img;
-    const int w = img.width(), h = img.height();
+    const uint8_t* sdata = src.data();
     uint8_t* d = img.data();
+    const float inv_n = 1.0f / static_cast<float>(n);
     parallel::rows(h, static_cast<size_t>(w) * static_cast<size_t>(n), [&](int y0, int y1) {
-        for (int y = y0; y < y1; ++y)
-            for (int x = 0; x < w; ++x) {
-                float acc[4] = {0, 0, 0, 0};
-                for (int k = 0; k < n; ++k) {
-                    const int sx = std::clamp(static_cast<int>(std::lround(x + dx * k)), 0, w - 1);
-                    const int sy = std::clamp(static_cast<int>(std::lround(y + dy * k)), 0, h - 1);
-                    const uint8_t* s = src.data() + (static_cast<size_t>(sy) * w + sx) * 4;
-                    const float a = s[3] / 255.0f;
-                    acc[0] += s[0] * a; acc[1] += s[1] * a; acc[2] += s[2] * a; acc[3] += s[3];
-                }
-                uint8_t* p = d + (static_cast<size_t>(y) * w + x) * 4;
-                const float a = acc[3] / n;
-                for (int c = 0; c < 3; ++c) p[c] = a > 0 ? clamp8(acc[c] / n / (a / 255.0f)) : 0;
-                p[3] = clamp8(a);
+        auto write_px = [inv_n](uint8_t* p, uint64_t s0, uint64_t s1, uint64_t s2, uint64_t s3) {
+            if (s3 > 0) {
+                const float inv_a = 1.0f / static_cast<float>(s3);
+                p[0] = clamp8(static_cast<float>(s0) * inv_a);
+                p[1] = clamp8(static_cast<float>(s1) * inv_a);
+                p[2] = clamp8(static_cast<float>(s2) * inv_a);
+            } else {
+                p[0] = p[1] = p[2] = 0;
             }
+            p[3] = clamp8(static_cast<float>(s3) * inv_n);
+        };
+        auto eval_clamped = [&](int x, int y) {
+            uint64_t s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+            for (int k = 0; k < n; ++k) {
+                const int sx = std::clamp(x + ox[static_cast<size_t>(k)], 0, w - 1);
+                const int sy = std::clamp(y + oy[static_cast<size_t>(k)], 0, h - 1);
+                const uint8_t* s = sdata + (static_cast<size_t>(sy) * w + static_cast<size_t>(sx)) * 4;
+                const uint32_t a = s[3];
+                s0 += static_cast<uint32_t>(s[0]) * a;
+                s1 += static_cast<uint32_t>(s[1]) * a;
+                s2 += static_cast<uint32_t>(s[2]) * a;
+                s3 += a;
+            }
+            write_px(d + (static_cast<size_t>(y) * w + static_cast<size_t>(x)) * 4, s0, s1, s2, s3);
+        };
+        for (int y = y0; y < y1; ++y) {
+            if (y < y_lo || y >= y_hi) {
+                for (int x = 0; x < w; ++x) eval_clamped(x, y);
+            } else {
+                for (int x = 0; x < x_lo; ++x) eval_clamped(x, y);
+                const uint8_t* srow = sdata + static_cast<size_t>(y) * static_cast<size_t>(stride);
+                uint8_t* drow = d + static_cast<size_t>(y) * static_cast<size_t>(stride);
+                for (int x = x_lo; x < x_hi; ++x) {
+                    const uint8_t* base = srow + static_cast<size_t>(x) * 4;
+                    uint64_t s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+                    for (int k = 0; k < n; ++k) {
+                        const uint8_t* s = base + boff[static_cast<size_t>(k)];
+                        const uint32_t a = s[3];
+                        s0 += static_cast<uint32_t>(s[0]) * a;
+                        s1 += static_cast<uint32_t>(s[1]) * a;
+                        s2 += static_cast<uint32_t>(s[2]) * a;
+                        s3 += a;
+                    }
+                    write_px(drow + static_cast<size_t>(x) * 4, s0, s1, s2, s3);
+                }
+                for (int x = x_hi; x < w; ++x) eval_clamped(x, y);
+            }
+        }
     });
 }
 
