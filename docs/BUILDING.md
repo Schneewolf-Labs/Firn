@@ -15,6 +15,17 @@ brew install sdl2                                  # macOS
 
 ## Build and run
 
+On Linux and macOS, you can use the helper script:
+
+```sh
+./scripts/build.sh                # configure and build (Release)
+./scripts/build.sh --test         # build and run unit tests
+./scripts/build.sh --install      # build and install to ~/.local
+./scripts/build.sh --system       # build and install system-wide (/usr/local)
+```
+
+Or run CMake directly:
+
 ```sh
 cmake -S . -B build -G Ninja
 cmake --build build
