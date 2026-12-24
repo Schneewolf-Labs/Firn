@@ -129,6 +129,12 @@ void draw_metadata_tab(App& app) {
 // Menu structure follows the original's: File, Edit, View, Image, Effects, Adjust,
 // Layers, Objects, Selections, Window, Help. Most entries are placeholders
 // until the corresponding commands exist.
+void App::open_preferences() {
+    menu_state->prefs_edit = config;
+    menu_state->prefs_scale_before = config.ui_scale;
+    show_prefs_dialog = true;
+}
+
 void App::draw_menu(MenuBuilder& m) {
     const bool has_doc = doc != nullptr;
     const int layer = active_layer();
@@ -167,7 +173,7 @@ void App::draw_menu(MenuBuilder& m) {
             m.end_menu();
         }
         m.separator();
-        m.item("Preferences...", nullptr, true, [=, this] { menu_state->prefs_edit = config; menu_state->prefs_scale_before = config.ui_scale; show_prefs_dialog = true; });
+        m.item("Preferences...", nullptr, true, [=, this] { open_preferences(); });
         m.separator();
         m.item("Exit", nullptr, true, [=, this] { request_quit(); });
         m.end_menu();

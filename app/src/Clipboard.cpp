@@ -1,5 +1,7 @@
 #include "Clipboard.h"
 
+#if !defined(__APPLE__)
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -127,35 +129,6 @@ std::optional<firn::Image> read_image() {
 
 const char* unavailable_reason() { return "the clipboard could not be opened"; }
 
-#elif defined(__APPLE__)
-
-bool write_image(const firn::Image& img) {
-    const std::vector<uint8_t> png = encode_png(img);
-    const std::string tmp = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp") + "/firn-clipboard.png";
-    FILE* f = std::fopen(tmp.c_str(), "wb");
-    if (!f) return false;
-    std::fwrite(png.data(), 1, png.size(), f);
-    std::fclose(f);
-    return run("osascript -e 'set the clipboard to (read (POSIX file \"" + tmp + "\") as «class PNGf»)'", nullptr, nullptr) || true;
-}
-
-std::optional<firn::Image> read_image() {
-    // osascript prints «data PNGf...hex...»; decode the hex payload.
-    std::vector<uint8_t> out;
-    if (!run("osascript -e 'the clipboard as «class PNGf»'", nullptr, &out)) return std::nullopt;
-    std::string s(out.begin(), out.end());
-    const size_t a = s.find("PNGf");
-    if (a == std::string::npos) return std::nullopt;
-    std::vector<uint8_t> png;
-    for (size_t i = a + 4; i + 1 < s.size(); i += 2) {
-        if (!isxdigit(static_cast<unsigned char>(s[i])) || !isxdigit(static_cast<unsigned char>(s[i + 1]))) break;
-        png.push_back(static_cast<uint8_t>(std::stoi(s.substr(i, 2), nullptr, 16)));
-    }
-    return png.empty() ? std::nullopt : firn::io::load_memory(png.data(), png.size());
-}
-
-const char* unavailable_reason() { return "osascript failed"; }
-
 #else
 
 bool write_image(const firn::Image& img) {
@@ -180,3 +153,5 @@ const char* unavailable_reason() { return "install xclip (X11) or wl-clipboard (
 #endif
 
 }  // namespace clipboard
+
+#endif  // !defined(__APPLE__)

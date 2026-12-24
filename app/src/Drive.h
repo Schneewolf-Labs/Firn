@@ -64,7 +64,9 @@ private:
     std::intptr_t listen_fd_ = -1, client_fd_ = -1;
     std::string address_path_;   // Windows: the address file this instance wrote
     std::string token_;          // Windows: what a client must send first
+#ifdef _WIN32
     bool authed_ = true;
+#endif
     std::string inbuf_;
     std::deque<Step> steps_;
     bool cursor_valid_ = false;

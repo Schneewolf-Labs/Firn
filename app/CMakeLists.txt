@@ -101,12 +101,10 @@ if(UNIX AND NOT APPLE)
 endif()
 if(APPLE)
   enable_language(OBJCXX)
-  target_sources(firn_app PRIVATE src/Tablet_mac.mm src/NativeMenu_mac.mm src/NativePointer_mac.mm)
+  target_sources(firn_app PRIVATE src/Tablet_mac.mm src/NativeMenu_mac.mm src/NativePointer_mac.mm src/Clipboard_mac.mm)
   target_link_libraries(firn_app PUBLIC "-framework Cocoa")
-  # ARC: NativeMenu_mac.mm allocates one Objective-C object per native menu
-  # item on every frame (see FirnMenuAction in NativeMenu_mac.mm); without
-  # ARC those would need manual retain/release bookkeeping to avoid leaking.
-  set_source_files_properties(src/Tablet_mac.mm src/NativeMenu_mac.mm src/NativePointer_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  # ARC: Objective-C++ platform integrations use Cocoa objects cleanly without manual retain/release.
+  set_source_files_properties(src/Tablet_mac.mm src/NativeMenu_mac.mm src/NativePointer_mac.mm src/Clipboard_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 endif()
 add_executable(firn src/main.cpp)
 target_link_libraries(firn PRIVATE firn_app)

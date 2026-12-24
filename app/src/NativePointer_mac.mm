@@ -1,16 +1,22 @@
-// Preserve event-local coordinates for mouse events posted to this process.
-// SDL's Cocoa/global cursor polling can report the physical pointer instead.
+// Preserve event-local coordinates for mouse events posted to this process,
+// and capture native macOS trackpad pinch-to-zoom and precise two-finger scroll
+// gestures. SDL's Cocoa/global cursor polling can report the physical pointer
+// instead of posted event coordinates.
 #include "NativePointer.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <SDL.h>
 #include <SDL_syswm.h>
 #import <Cocoa/Cocoa.h>
+#include <algorithm>
+#include <cmath>
 #include <deque>
 namespace native_pointer {
 namespace {
 struct Event { float x, y; int button; bool down; };
 std::deque<Event> pending;
+Gestures pending_gestures;
+Gestures frame_gestures;
 id monitor = nil;
 NSWindow* target = nil;
 Uint32 window_id = 0;
@@ -27,12 +33,29 @@ void init(SDL_Window* window) {
         NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDragged |
         NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp |
         NSEventMaskRightMouseDown | NSEventMaskRightMouseUp |
-        NSEventMaskOtherMouseDown | NSEventMaskOtherMouseUp;
+        NSEventMaskOtherMouseDown | NSEventMaskOtherMouseUp |
+        NSEventMaskMagnify | NSEventMaskScrollWheel;
     monitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent*(NSEvent* e) {
         if (e.window != target) return e;
         NSView* view = target.contentView;
         NSPoint p = [view convertPoint:e.locationInWindow fromView:nil];
-        float y = static_cast<float>(view.isFlipped ? p.y : view.bounds.size.height - p.y);
+        const float px = static_cast<float>(p.x);
+        const float py = static_cast<float>(view.isFlipped ? p.y : view.bounds.size.height - p.y);
+        if (e.type == NSEventTypeMagnify) {
+            const float mag = std::clamp(static_cast<float>(e.magnification), -0.5f, 0.5f);
+            pending_gestures.magnify_factor *= std::exp(mag);
+            pending_gestures.magnify_x = px;
+            pending_gestures.magnify_y = py;
+            return e;
+        }
+        if (e.type == NSEventTypeScrollWheel) {
+            if (e.hasPreciseScrollingDeltas) {
+                pending_gestures.has_precise_scroll = true;
+                pending_gestures.scroll_dx += static_cast<float>(e.scrollingDeltaX);
+                pending_gestures.scroll_dy += static_cast<float>(e.scrollingDeltaY);
+            }
+            return e;
+        }
         int button = -1;
         bool down = false;
         switch (e.type) {
@@ -44,7 +67,7 @@ void init(SDL_Window* window) {
             case NSEventTypeOtherMouseUp: button = static_cast<int>(e.buttonNumber); break;
             default: break;
         }
-        const Event event{static_cast<float>(p.x), y, button, down};
+        const Event event{px, py, button, down};
         // Keep the latest motion within an OS pump, but never coalesce
         // across a button transition. High-rate mice must not build up
         // a backlog of one frame per hardware sample.
@@ -61,11 +84,18 @@ bool handles(const SDL_Event& e) {
         return e.button.windowID == window_id;
     return false;
 }
+bool has_pending() {
+    return !pending.empty() || pending_gestures.has_precise_scroll ||
+           std::abs(pending_gestures.magnify_factor - 1.0f) > 1e-4f;
+}
+const Gestures& gestures() { return frame_gestures; }
 void before_backend() {
     backend_queue_start = ImGui::GetCurrentContext()->InputEventsQueue.Size;
 }
 void before_frame(bool scripted) {
     if (monitor && !scripted) {
+        frame_gestures = pending_gestures;
+        pending_gestures = Gestures{};
         // Only remove the backend's global-cursor fallback, never native
         // events or focus/wheel events queued before NewFrame.
         auto& queue = ImGui::GetCurrentContext()->InputEventsQueue;
@@ -83,10 +113,14 @@ void before_frame(bool scripted) {
         }
     } else {
         pending.clear();
+        pending_gestures = Gestures{};
+        frame_gestures = Gestures{};
     }
 }
 void shutdown() {
     if (monitor) [NSEvent removeMonitor:monitor];
     monitor = nil; target = nil; pending.clear();
+    pending_gestures = Gestures{};
+    frame_gestures = Gestures{};
 }
 }

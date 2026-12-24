@@ -127,8 +127,8 @@ void App::draw_selections_menu(MenuBuilder& m) {
         auto matte = [=, this](const char* name, Color c) {
             run(std::make_unique<AdjustCommand>(static_cast<size_t>(layer), name, [c](Image& img) { raster::remove_matte(img, c); }));
         };
-        m.item("Remove Black Matte", nullptr, true, [=, this] { matte("Remove Black Matte", {0, 0, 0, 255}); });
-        m.item("Remove White Matte", nullptr, true, [=, this] { matte("Remove White Matte", {255, 255, 255, 255}); });
+        m.item("Remove Black Matte", nullptr, true, [matte] { matte("Remove Black Matte", {0, 0, 0, 255}); });
+        m.item("Remove White Matte", nullptr, true, [matte] { matte("Remove White Matte", {255, 255, 255, 255}); });
         m.item("Defringe...", nullptr, true, [=, this] { show_sel_dialog = Defringe; });
         m.end_menu();
     }
