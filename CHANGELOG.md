@@ -6,6 +6,43 @@ section into the next version.
 
 ## Unreleased
 
+## 0.11.0 (2026-12-24)
+
+### Added
+- Native macOS `.app` bundle icon (`Firn.icns`, multi-resolution 16px–1024px)
+  generated at build time from `assets/icon.png`, plus `Info.plist` document
+  associations for Finder "Open With" and Dock drag-and-drop.
+- One-command macOS `/Applications` installation via `./scripts/build.sh --app`
+  (and `--app-dir DIR`), with `--install` / `--system` installing `Firn.app`
+  alongside the CLI tools and macOS release tarballs shipping `Firn.app`.
+- Native macOS trackpad gestures: smooth pinch-to-zoom about the cursor and
+  two-finger panning (`Option`/`Cmd`+scroll to zoom) in both tabbed and
+  windowed views.
+- Standard **Settings… (`Cmd+,`)** entry in the macOS application menu, plus
+  native window `documentEdited` indicator and `representedURL` Finder proxy.
+
+### Changed
+- Replaced `osascript` / temporary-file clipboard handling on macOS with
+  direct Cocoa `NSPasteboard` reads and writes, supporting both lossless PNG
+  and TIFF/`NSImage` pasteboards from Preview, Safari, Photos, and Screenshots.
+- Eliminated per-frame Objective-C allocations and AppKit menu-bar churn in
+  `NativeMenu_mac.mm` by reusing menu action state and diffing properties.
+- Added a fast macOS default UI font path so cold startup no longer scans and
+  reads hundreds of system font files.
+- Added event-driven idle loop throttling (`SDL_WaitEventTimeout`) to cut idle
+  CPU and GPU usage on laptops while staying instant on input and unthrottled
+  during animations, jobs, previews, and scripted driver sessions.
+- Accelerated ICC color transforms with precomputed 8-bit LUTs and row-band
+  multithreading, skipped fully transparent 32-pixel spans in layer blending,
+  switched font loading to single buffered reads, and reused overlay textures
+  via `glTexSubImage2D`.
+
+### Fixed
+- Skipped macOS LaunchServices `-psn_*` launch arguments and resolved remaining
+  Clang compiler warnings on macOS.
+
+## 0.10.0 (2026-12-22)
+
 ### Added
 - File > Save a Copy and `file.save_copy` export a separate file without
   changing where Save writes or marking outstanding edits as saved.
