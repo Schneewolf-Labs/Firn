@@ -25,7 +25,7 @@ Packages for every release are on the
 | Linux | `Firn-<version>-x86_64.AppImage` | make it executable and run it, SDL2 is bundled |
 | Linux | `Firn-<version>-Linux-x86_64.tar.gz` | uses the system SDL2, run `bin/firn` |
 | Windows | `Firn-<version>-Windows-AMD64.zip` | `firn.exe` and friends in `bin/` |
-| macOS | `Firn-<version>-Darwin-arm64.tar.gz` | needs `brew install sdl2` |
+| macOS | `Firn-<version>-Darwin-arm64.tar.gz` | includes `Firn.app` and `bin/`; needs `brew install sdl2` |
 
 `SHA256SUMS.txt` lists the checksums. To build it yourself, see
 [docs/BUILDING.md](docs/BUILDING.md).

@@ -162,6 +162,11 @@ Socket launch(const std::string& path) {
             struct stat st {};
             if (stat((dir + "/../app/firn").c_str(), &st) == 0) binary = dir + "/../app/firn";
             else if (stat((dir + "/firn").c_str(), &st) == 0) binary = dir + "/firn";
+#ifdef __APPLE__
+            else if (stat("/Applications/Firn.app/Contents/MacOS/firn", &st) == 0) binary = "/Applications/Firn.app/Contents/MacOS/firn";
+            else if (const char* home = std::getenv("HOME"); home && stat((std::string(home) + "/Applications/Firn.app/Contents/MacOS/firn").c_str(), &st) == 0)
+                binary = std::string(home) + "/Applications/Firn.app/Contents/MacOS/firn";
+#endif
         }
     }
     // Reuse an already running instance on this explicit socket.

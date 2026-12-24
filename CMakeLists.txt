@@ -61,11 +61,16 @@ if(FIRN_BUILD_APP)
   install(TARGETS firn RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   install(FILES scripts/firn_mcp.py scripts/drive.py DESTINATION ${CMAKE_INSTALL_DATADIR}/firn/scripts)
   install(FILES docs/API.md docs/API-reference.md docs/api.json DESTINATION ${CMAKE_INSTALL_DOCDIR}/docs)
-  if(NOT WIN32)
+  if(UNIX AND NOT APPLE)
     install(FILES assets/firn.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
     foreach(size 48 128 256)
       install(FILES assets/icon-${size}.png DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/${size}x${size}/apps RENAME firn.png)
     endforeach()
+  elseif(APPLE)
+    install(DIRECTORY ${CMAKE_BINARY_DIR}/app/Firn.app
+      DESTINATION "."
+      USE_SOURCE_PERMISSIONS
+      COMPONENT Bundle)
   else()
     # The DLLs the app links (SDL2 from vcpkg) go next to the executables.
     install(FILES $<TARGET_RUNTIME_DLLS:firn> DESTINATION ${CMAKE_INSTALL_BINDIR})

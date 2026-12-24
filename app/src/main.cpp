@@ -258,7 +258,7 @@ int main(int argc, char** argv) {
     // currently showing.
     const std::string wanted_palette = app.config.right_palette;
     int restore_palette = 3;   // frames over which the saved palette tab is asked for
-    if (argc > 1) {
+    if (argc > 1 && std::strncmp(argv[1], "-psn_", 5) != 0) {
         if (!app.open_document(argv[1])) std::fprintf(stderr, "%s\n", app.status.c_str());
     }
     app.check_recovery();

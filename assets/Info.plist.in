@@ -1,11 +1,38 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+<key>CFBundleDisplayName</key><string>Firn</string>
 <key>CFBundleExecutable</key><string>firn</string>
+<key>CFBundleIconFile</key><string>Firn</string>
 <key>CFBundleIdentifier</key><string>labs.schneewolf.firn</string>
 <key>CFBundleName</key><string>Firn</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>@PROJECT_VERSION@</string>
 <key>CFBundleVersion</key><string>@PROJECT_VERSION@</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.graphics-design</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>CFBundleDocumentTypes</key>
+<array>
+  <dict>
+    <key>CFBundleTypeName</key><string>Image Document</string>
+    <key>CFBundleTypeRole</key><string>Editor</string>
+    <key>CFBundleTypeExtensions</key>
+    <array>
+      <string>ora</string>
+      <string>pspimage</string>
+      <string>PspImage</string>
+      <string>png</string>
+      <string>jpg</string>
+      <string>jpeg</string>
+      <string>webp</string>
+      <string>bmp</string>
+      <string>tga</string>
+      <string>gif</string>
+      <string>pnm</string>
+      <string>ppm</string>
+      <string>pgm</string>
+      <string>pbm</string>
+    </array>
+  </dict>
+</array>
 </dict></plist>

@@ -127,12 +127,21 @@ if(WIN32)
 endif()
 
 # Keep the CLI-friendly executable path, and also produce a discoverable
-# macOS app for Finder and accessibility/computer-use clients.
+# macOS app for Finder, Spotlight, and accessibility/computer-use clients.
 if(APPLE)
+  set(FIRN_ICNS ${CMAKE_CURRENT_BINARY_DIR}/Firn.icns)
+  add_custom_command(
+    OUTPUT ${FIRN_ICNS}
+    COMMAND ${CMAKE_COMMAND} -DINPUT=${CMAKE_SOURCE_DIR}/assets/icon.png -DOUTPUT=${FIRN_ICNS}
+            -P ${CMAKE_SOURCE_DIR}/cmake/macos_icon.cmake
+    DEPENDS ${CMAKE_SOURCE_DIR}/assets/icon.png ${CMAKE_SOURCE_DIR}/cmake/macos_icon.cmake
+    COMMENT "Generating macOS app icon (Firn.icns)")
   configure_file(${CMAKE_SOURCE_DIR}/assets/Info.plist.in ${CMAKE_CURRENT_BINARY_DIR}/Firn-Info.plist @ONLY)
   add_custom_target(firn_bundle ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/Firn.app/Contents/MacOS
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/Firn.app/Contents/Resources
     COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:firn> ${CMAKE_CURRENT_BINARY_DIR}/Firn.app/Contents/MacOS/firn
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/Firn-Info.plist ${CMAKE_CURRENT_BINARY_DIR}/Firn.app/Contents/Info.plist
-    DEPENDS firn VERBATIM)
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${FIRN_ICNS} ${CMAKE_CURRENT_BINARY_DIR}/Firn.app/Contents/Resources/Firn.icns
+    DEPENDS firn ${FIRN_ICNS} VERBATIM)
 endif()

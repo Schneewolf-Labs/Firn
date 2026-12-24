@@ -8,7 +8,7 @@ stb single-header libraries are vendored in `third_party/`.
 
 ```sh
 sudo apt install libsdl2-dev libgl-dev libxi-dev   # Ubuntu and Debian
-brew install sdl2                                  # macOS
+brew install cmake sdl2 ninja                      # macOS
 ```
 
 `libxi-dev` is optional and enables pen pressure on X11.
@@ -20,8 +20,9 @@ On Linux and macOS, you can use the helper script:
 ```sh
 ./scripts/build.sh                # configure and build (Release)
 ./scripts/build.sh --test         # build and run unit tests
-./scripts/build.sh --install      # build and install to ~/.local
-./scripts/build.sh --system       # build and install system-wide (/usr/local)
+./scripts/build.sh --app          # macOS: build and install Firn.app to /Applications
+./scripts/build.sh --install      # build and install per-user (~/.local, plus ~/Applications on macOS)
+./scripts/build.sh --system       # build and install system-wide (/usr/local, plus /Applications on macOS)
 ```
 
 Or run CMake directly:
@@ -91,8 +92,10 @@ cmake --install build --prefix ~/.local   # per user: ~/.local/bin/firn
 sudo cmake --install build                # system wide: /usr/local
 ```
 
-This installs the app, `firn-convert`, `firn-cli`, a desktop entry and the
-icon.
+This installs the app, `firn-convert`, `firn-cli`, and (on Linux) a desktop
+entry and icon. On macOS, `build/app/Firn.app` is built with a generated
+`.icns` icon and document associations; install it to `/Applications` with
+`./scripts/build.sh --app` (or `cmake --install build --prefix /Applications --component Bundle`).
 
 ## Repository layout
 
