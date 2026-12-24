@@ -102,10 +102,17 @@ std::vector<FontInfo> list_fonts() {
 Font::~Font() = default;
 
 std::shared_ptr<Font> Font::load(const std::string& path, std::string* err) {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
     if (!f) { if (err) *err = "cannot open " + path; return nullptr; }
+    const std::streamoff size = f.tellg();
+    if (size <= 0) { if (err) *err = "cannot read " + path; return nullptr; }
     auto impl = std::make_unique<Impl>();
-    impl->data.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    impl->data.resize(static_cast<size_t>(size));
+    f.seekg(0, std::ios::beg);
+    if (!f.read(reinterpret_cast<char*>(impl->data.data()), size)) {
+        if (err) *err = "cannot read " + path;
+        return nullptr;
+    }
     const int off = stbtt_GetFontOffsetForIndex(impl->data.data(), 0);
     if (off < 0 || !stbtt_InitFont(&impl->info, impl->data.data(), off)) {
         if (err) *err = "not a usable TrueType/OpenType font: " + path;

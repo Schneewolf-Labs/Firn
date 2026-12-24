@@ -277,13 +277,16 @@ void row_normal_fast(uint8_t* FIRN_RESTRICT d, const uint8_t* FIRN_RESTRICT s, i
         for (; x + 32 <= count; x += 32, d += 128, s += 128) {
             uint32_t and_da = 0xFF000000u;
             uint32_t and_sa = 0xFF000000u;
+            uint32_t or_sa = 0u;
             for (int k = 0; k < 32; ++k) {
                 uint32_t dv, sv;
                 std::memcpy(&dv, d + k * 4, 4);
                 std::memcpy(&sv, s + k * 4, 4);
                 and_da &= dv;
                 and_sa &= sv;
+                or_sa |= sv;
             }
+            if ((or_sa & 0xFF000000u) == 0u) continue;
             if ((and_sa & 0xFF000000u) == 0xFF000000u) {
                 std::memcpy(d, s, 128);
                 continue;
@@ -364,17 +367,24 @@ void row_normal_general(uint8_t* FIRN_RESTRICT d, const uint8_t* FIRN_RESTRICT s
         if (!ranged) {
             const uint32_t op_q20_div255 = static_cast<uint32_t>(std::clamp(opacity, 0.0f, 1.0f) * (4096.0f * 256.0f / 255.0f) + 0.5f);
             for (; x + 32 <= count; x += 32, d += 128, s += 128) {
-                uint32_t and_da = 0xFF000000u;
+                uint32_t or_sa = 0u;
                 for (int k = 0; k < 32; ++k) {
-                    uint32_t dv;
-                    std::memcpy(&dv, d + k * 4, 4);
-                    and_da &= dv;
+                    uint32_t sv;
+                    std::memcpy(&sv, s + k * 4, 4);
+                    or_sa |= sv;
                 }
+                if ((or_sa & 0xFF000000u) == 0u) continue;
                 const uint8_t* mr = masked ? (mask_row + x) : nullptr;
                 if (mr) {
                     uint8_t or_m = 0;
                     for (int k = 0; k < 32; ++k) or_m |= mr[k];
                     if (or_m == 0) continue;
+                }
+                uint32_t and_da = 0xFF000000u;
+                for (int k = 0; k < 32; ++k) {
+                    uint32_t dv;
+                    std::memcpy(&dv, d + k * 4, 4);
+                    and_da &= dv;
                 }
                 if ((and_da & 0xFF000000u) == 0xFF000000u) {
                     swar_normal_opaque_round(d, s, mr, 32, op_q20_div255);
@@ -519,22 +529,31 @@ void row_mode(uint8_t* FIRN_RESTRICT d, const uint8_t* FIRN_RESTRICT s,
     if constexpr (std::endian::native == std::endian::little) {
         if (!ranged) {
             for (; x + 32 <= count; x += 32, d += 128, s += 128) {
-                uint32_t and_da = 0xFF000000u;
+                uint32_t or_sa = 0u;
                 for (int k = 0; k < 32; ++k) {
-                    uint32_t dv;
-                    std::memcpy(&dv, d + k * 4, 4);
-                    and_da &= dv;
+                    uint32_t sv;
+                    std::memcpy(&sv, s + k * 4, 4);
+                    or_sa |= sv;
                 }
+                if ((or_sa & 0xFF000000u) == 0u) continue;
                 const uint8_t* mr = masked ? (mask_row + x) : nullptr;
                 if (mr) {
                     uint8_t or_m = 0;
                     for (int k = 0; k < 32; ++k) or_m |= mr[k];
                     if (or_m == 0) continue;
                 }
+                uint32_t and_da = 0xFF000000u;
+                for (int k = 0; k < 32; ++k) {
+                    uint32_t dv;
+                    std::memcpy(&dv, d + k * 4, 4);
+                    and_da &= dv;
+                }
                 if ((and_da & 0xFF000000u) == 0xFF000000u) {
                     for (int k = 0; k < 32; ++k) {
                         const uint32_t sa = s[k * 4 + 3];
+                        if (sa == 0u) continue;
                         const uint32_t eff = mr ? div255_round(sa * mr[k]) : sa;
+                        if (eff == 0u) continue;
                         const float as = static_cast<float>(eff) * op_inv255;
                         const float inv_as = 1.0f - as;
                         const RGB cb{d[k * 4 + 0] * kInv255, d[k * 4 + 1] * kInv255, d[k * 4 + 2] * kInv255};

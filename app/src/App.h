@@ -342,6 +342,7 @@ struct App {
     void open_theme_editor();
     void draw_theme_editor();
     bool show_prefs_dialog = false;
+    void open_preferences();
     void apply_config();                // push config values into live state
     firn::adjust::ChannelMix mixer;
     std::vector<std::pair<float, float>> curve_points{{0.0f, 0.0f}, {255.0f, 255.0f}};
@@ -354,6 +355,7 @@ struct App {
     // Mask overlay while editing: red tint over hidden areas
     bool show_mask_overlay = true;
     GLuint overlay_tex = 0;
+    int overlay_tex_w = 0, overlay_tex_h = 0;
     uint64_t overlay_tex_revision = ~0ull;
     void sync_overlay_texture();
     int show_sel_dialog = 0;            // a SelDialog id (app/src/ui/SelectionMenu.cpp)

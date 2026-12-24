@@ -1,4 +1,5 @@
 #include "firn/icc.h"
+#include "firn/parallel.h"
 
 #include <algorithm>
 #include <cmath>
@@ -232,33 +233,80 @@ Transform::Transform(const Profile& from, const Profile& to) {
     float inv[9];
     if (!invert3(to.to_xyz, inv)) { identity = true; return; }
     for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) m_[r * 3 + c] = inv[r * 3] * from.to_xyz[c] + inv[r * 3 + 1] * from.to_xyz[3 + c] + inv[r * 3 + 2] * from.to_xyz[6 + c];
-    for (int c = 0; c < 3; ++c) { lin_[c].resize(4096); for (int i = 0; i < 4096; ++i) lin_[c][static_cast<size_t>(i)] = from.trc[c].apply(i / 4095.0f); }
+    for (int c = 0; c < 3; ++c) {
+        lin_[c].resize(4096);
+        for (int i = 0; i < 4096; ++i) lin_[c][static_cast<size_t>(i)] = from.trc[c].apply(i / 4095.0f);
+        for (int i = 0; i < 256; ++i) lin8_[c][i] = lin_[c][static_cast<size_t>(i) * 4095 / 255];
+    }
     enc_.resize(4096);
-    for (int i = 0; i < 4096; ++i) enc_[static_cast<size_t>(i)] = static_cast<uint16_t>(std::lround(std::clamp(to.trc[0].inverse(i / 4095.0f), 0.0f, 1.0f) * 65535.0f));
+    for (int i = 0; i < 4096; ++i) {
+        const uint16_t v = static_cast<uint16_t>(std::lround(std::clamp(to.trc[0].inverse(i / 4095.0f), 0.0f, 1.0f) * 65535.0f));
+        enc_[static_cast<size_t>(i)] = v;
+        enc8_[i] = static_cast<uint8_t>((v + 128) / 257);
+    }
     identity = false;
 }
 
 void Transform::apply_rect(Image& img, int x0, int y0, int x1, int y1) const {
     if (identity) return;
-    for (int y = std::max(0, y0); y < std::min(img.height(), y1); ++y)
-        for (int x = std::max(0, x0); x < std::min(img.width(), x1); ++x) {
-            uint8_t* p = img.data() + (static_cast<size_t>(y) * img.width() + x) * 4;
-            const float r = lin_[0][static_cast<size_t>(p[0]) * 4095 / 255], g = lin_[1][static_cast<size_t>(p[1]) * 4095 / 255], b = lin_[2][static_cast<size_t>(p[2]) * 4095 / 255];
-            const float o[3] = {m_[0] * r + m_[1] * g + m_[2] * b, m_[3] * r + m_[4] * g + m_[5] * b, m_[6] * r + m_[7] * g + m_[8] * b};
-            for (int c = 0; c < 3; ++c) p[c] = static_cast<uint8_t>((enc_[static_cast<size_t>(std::clamp(o[c], 0.0f, 1.0f) * 4095.0f + 0.5f)] + 128) / 257);
+    x0 = std::max(0, x0);
+    y0 = std::max(0, y0);
+    x1 = std::min(img.width(), x1);
+    y1 = std::min(img.height(), y1);
+    if (x0 >= x1 || y0 >= y1) return;
+    const int width = img.width();
+    const int span = x1 - x0;
+    const float m0 = m_[0], m1 = m_[1], m2 = m_[2];
+    const float m3 = m_[3], m4 = m_[4], m5 = m_[5];
+    const float m6 = m_[6], m7 = m_[7], m8 = m_[8];
+    const float* l0 = lin8_[0];
+    const float* l1 = lin8_[1];
+    const float* l2 = lin8_[2];
+    const uint8_t* enc8 = enc8_;
+    uint8_t* base = img.data();
+    parallel::rows(y1 - y0, static_cast<size_t>(span) * 16, [&](int ry0, int ry1) {
+        for (int ry = ry0; ry < ry1; ++ry) {
+            uint8_t* p = base + (static_cast<size_t>(y0 + ry) * width + x0) * 4;
+            for (int x = 0; x < span; ++x, p += 4) {
+                const float r = l0[p[0]], g = l1[p[1]], b = l2[p[2]];
+                const float o0 = m0 * r + m1 * g + m2 * b;
+                const float o1 = m3 * r + m4 * g + m5 * b;
+                const float o2 = m6 * r + m7 * g + m8 * b;
+                p[0] = enc8[static_cast<size_t>(std::clamp(o0, 0.0f, 1.0f) * 4095.0f + 0.5f)];
+                p[1] = enc8[static_cast<size_t>(std::clamp(o1, 0.0f, 1.0f) * 4095.0f + 0.5f)];
+                p[2] = enc8[static_cast<size_t>(std::clamp(o2, 0.0f, 1.0f) * 4095.0f + 0.5f)];
+            }
         }
+    });
 }
 
 void Transform::apply(Image& img) const { apply_rect(img, 0, 0, img.width(), img.height()); }
 
 void Transform::apply(Image16& img) const {
-    if (identity) return;
-    uint16_t* p = img.data();
-    for (size_t i = 0; i < img.size(); i += 4) {
-        const float r = lin_[0][p[i] >> 4], g = lin_[1][p[i + 1] >> 4], b = lin_[2][p[i + 2] >> 4];
-        const float o[3] = {m_[0] * r + m_[1] * g + m_[2] * b, m_[3] * r + m_[4] * g + m_[5] * b, m_[6] * r + m_[7] * g + m_[8] * b};
-        for (int c = 0; c < 3; ++c) p[i + c] = enc_[static_cast<size_t>(std::clamp(o[c], 0.0f, 1.0f) * 4095.0f + 0.5f)];
-    }
+    if (identity || img.empty()) return;
+    const int w = img.width(), h = img.height();
+    const float m0 = m_[0], m1 = m_[1], m2 = m_[2];
+    const float m3 = m_[3], m4 = m_[4], m5 = m_[5];
+    const float m6 = m_[6], m7 = m_[7], m8 = m_[8];
+    const float* l0 = lin_[0].data();
+    const float* l1 = lin_[1].data();
+    const float* l2 = lin_[2].data();
+    const uint16_t* enc = enc_.data();
+    uint16_t* base = img.data();
+    parallel::rows(h, static_cast<size_t>(w) * 16, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            uint16_t* p = base + static_cast<size_t>(y) * w * 4;
+            for (int x = 0; x < w; ++x, p += 4) {
+                const float r = l0[p[0] >> 4], g = l1[p[1] >> 4], b = l2[p[2] >> 4];
+                const float o0 = m0 * r + m1 * g + m2 * b;
+                const float o1 = m3 * r + m4 * g + m5 * b;
+                const float o2 = m6 * r + m7 * g + m8 * b;
+                p[0] = enc[static_cast<size_t>(std::clamp(o0, 0.0f, 1.0f) * 4095.0f + 0.5f)];
+                p[1] = enc[static_cast<size_t>(std::clamp(o1, 0.0f, 1.0f) * 4095.0f + 0.5f)];
+                p[2] = enc[static_cast<size_t>(std::clamp(o2, 0.0f, 1.0f) * 4095.0f + 0.5f)];
+            }
+        }
+    });
 }
 
 }  // namespace firn::icc

@@ -1,5 +1,6 @@
 // Firn: SDL2 + OpenGL3 + Dear ImGui (docking) bootstrap.
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -268,26 +269,44 @@ int main(int argc, char** argv) {
     native_pointer::init(window);
     native_menu::init(app, window);
 
-    while (!app.quit) {
-        SDL_Event event;
-        while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_MOUSEMOTION || event.type == SDL_MOUSEBUTTONDOWN ||
-                event.type == SDL_MOUSEBUTTONUP || event.type == SDL_MOUSEWHEEL) {
-                if (driver.blocks_pointer()) continue;
-                driver.resume_pointer();
-            }
-            if (!native_pointer::handles(event)) ImGui_ImplSDL2_ProcessEvent(&event);
-            if (event.type == SDL_SYSWMEVENT) tablet::syswm(event, app.pen);
-            if (event.type == SDL_QUIT) app.request_quit();
-            // Files dropped onto the window open as documents (one per file).
-            if (event.type == SDL_DROPFILE && event.drop.file) {
-                app.open_document_async(event.drop.file);
-                SDL_free(event.drop.file);
-            }
-            if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE &&
-                event.window.windowID == SDL_GetWindowID(window))
-                app.request_quit();
+    using Clock = std::chrono::steady_clock;
+    auto last_activity = Clock::now();
+    auto handle_event = [&](const SDL_Event& event) {
+        last_activity = Clock::now();
+        if (event.type == SDL_MOUSEMOTION || event.type == SDL_MOUSEBUTTONDOWN ||
+            event.type == SDL_MOUSEBUTTONUP || event.type == SDL_MOUSEWHEEL) {
+            if (driver.blocks_pointer()) return;
+            driver.resume_pointer();
         }
+        if (!native_pointer::handles(event)) ImGui_ImplSDL2_ProcessEvent(&event);
+        if (event.type == SDL_SYSWMEVENT) tablet::syswm(event, app.pen);
+        if (event.type == SDL_QUIT) app.request_quit();
+        // Files dropped onto the window open as documents (one per file).
+        if (event.type == SDL_DROPFILE && event.drop.file) {
+            app.open_document_async(event.drop.file);
+            SDL_free(event.drop.file);
+        }
+        if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE &&
+            event.window.windowID == SDL_GetWindowID(window))
+            app.request_quit();
+    };
+
+    while (!app.quit) {
+        const auto now = Clock::now();
+        if (native_pointer::has_pending()) last_activity = now;
+        const bool busy = driver.active() || first_frame || restore_palette > 0 || layout_frames < 4 ||
+                          app.font_pending || app.fit_requested || app.job_running() || app.update_checking ||
+                          app.preview.active || app.active_button >= 0 ||
+                          (app.doc && app.canvas_tex_revision != app.doc->revision()) ||
+                          (now - last_activity < std::chrono::milliseconds(600));
+        SDL_Event event;
+        if (!busy) {
+            const bool animating_marquee = app.doc && app.doc->has_selection() && app.show_marquee;
+            const bool focused = (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+            const int wait_ms = animating_marquee ? 33 : (focused ? 50 : 100);
+            if (SDL_WaitEventTimeout(&event, wait_ms)) handle_event(event);
+        }
+        while (SDL_PollEvent(&event)) handle_event(event);
         if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) {
             SDL_Delay(10);
             if (!driver.active()) continue;  // a minimized editor must still answer its clients

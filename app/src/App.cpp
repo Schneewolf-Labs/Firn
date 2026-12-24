@@ -987,7 +987,7 @@ void App::upscale_image(const std::string& upscaler, int repeats, bool backgroun
     if (sources.empty()) { status = "Upscale needs a raster layer."; return; }
     const size_t layer_count = doc->layer_count();
 
-    auto work = [url, upscaler, repeats, sources, indexes, layer_count, old_w, old_h]
+    auto work = [url, upscaler, repeats, sources, indexes, layer_count]
                 (std::vector<Image>& ready, int& new_w, int& new_h, std::string& err) {
         ready.assign(layer_count, Image());
         for (size_t k = 0; k < sources.size(); ++k) {
@@ -1845,6 +1845,7 @@ void App::sync_overlay_texture() {
         px[i * 4 + 0] = 255; px[i * 4 + 1] = 0; px[i * 4 + 2] = 0;
         px[i * 4 + 3] = static_cast<uint8_t>((255 - m.data()[i]) * 0.5f);
     }
+    const bool reuse_overlay = overlay_tex && overlay_tex_w == m.width() && overlay_tex_h == m.height();
     if (!overlay_tex) {
         glGenTextures(1, &overlay_tex);
         glBindTexture(GL_TEXTURE_2D, overlay_tex);
@@ -1856,7 +1857,13 @@ void App::sync_overlay_texture() {
         glBindTexture(GL_TEXTURE_2D, overlay_tex);
     }
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, m.width(), m.height(), 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+    if (reuse_overlay) {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, m.width(), m.height(), GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+    } else {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, m.width(), m.height(), 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        overlay_tex_w = m.width();
+        overlay_tex_h = m.height();
+    }
     overlay_tex_revision = doc->revision();
 }
 
@@ -1882,6 +1889,9 @@ void App::handle_shortcuts() {
     // io.KeySuper, so on macOS the app's own Ctrl+ shortcuts must accept it too.
     const bool ctrl = io.KeyCtrl || (io.ConfigMacOSXBehaviors && io.KeySuper);
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_K, false)) { open_command_palette(); return; }
+#ifdef __APPLE__
+    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Comma, false)) { open_preferences(); return; }
+#endif
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) { io.KeyShift ? redo() : undo(); }
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) redo();
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_N, false)) show_new_dialog = true;

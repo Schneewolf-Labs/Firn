@@ -48,8 +48,10 @@ struct Transform {
     void apply(Image16& img) const;
     void apply_rect(Image& img, int x0, int y0, int x1, int y1) const;
 private:
-    std::vector<float> lin_[3];      // 4096-entry encoded -> linear
+    std::vector<float> lin_[3];      // 4096-entry encoded -> linear (16-bit)
     std::vector<uint16_t> enc_;      // 4096-entry linear -> encoded (16-bit)
+    float lin8_[3][256] = {};        // 256-entry encoded -> linear (8-bit)
+    uint8_t enc8_[4096] = {};        // 4096-entry linear -> encoded (8-bit)
     float m_[9];                     // from linear RGB -> to linear RGB
 };
 

@@ -6,6 +6,7 @@
 #include <SDL_opengl.h>
 
 #include "App.h"
+#include "NativePointer.h"
 #include "firn/icc.h"
 #include "imgui.h"
 #include "imgui_internal.h"   // ImGuiWindow, to tell the canvas from the dialog over it
@@ -282,13 +283,28 @@ void App::draw_parked_view(DocState& s, ImVec2 view_pos, ImVec2 view_size) {
     ImGui::SetCursorScreenPos(view_pos);
     ImGui::InvisibleButton("parked", view_size, ImGuiButtonFlags_MouseButtonMiddle);
     ImGuiIO& io = ImGui::GetIO();
-    if (ImGui::IsItemHovered() && io.MouseWheel != 0.0f) {
-        const float old_zoom = s.zoom;
-        s.zoom = std::clamp(s.zoom * std::pow(1.15f, io.MouseWheel), 0.01f, 64.0f);
-        const float k = s.zoom / old_zoom;
-        const float mx = io.MousePos.x - center.x, my = io.MousePos.y - center.y;
-        s.pan_x = mx - (mx - s.pan_x) * k;
-        s.pan_y = my - (my - s.pan_y) * k;
+    if (ImGui::IsItemHovered()) {
+        auto zoom_parked = [&](ImVec2 at, float factor) {
+            const float old_zoom = s.zoom;
+            s.zoom = std::clamp(s.zoom * factor, 0.01f, 64.0f);
+            const float k = s.zoom / old_zoom;
+            const float mx = at.x - center.x, my = at.y - center.y;
+            s.pan_x = mx - (mx - s.pan_x) * k;
+            s.pan_y = my - (my - s.pan_y) * k;
+        };
+        const native_pointer::Gestures& g = native_pointer::gestures();
+        if (std::abs(g.magnify_factor - 1.0f) > 1e-4f)
+            zoom_parked(ImVec2(g.magnify_x, g.magnify_y), g.magnify_factor);
+        if (g.has_precise_scroll) {
+            if (io.KeyAlt || io.KeyCtrl || io.KeySuper) {
+                if (g.scroll_dy != 0.0f) zoom_parked(io.MousePos, std::pow(1.01f, g.scroll_dy));
+            } else {
+                s.pan_x += g.scroll_dx;
+                s.pan_y += g.scroll_dy;
+            }
+        } else if (io.MouseWheel != 0.0f) {
+            zoom_parked(io.MousePos, std::pow(1.15f, io.MouseWheel));
+        }
     }
     if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Middle)) { s.pan_x += io.MouseDelta.x; s.pan_y += io.MouseDelta.y; }
     const float dw = img_w * s.zoom, dh = img_h * s.zoom;
@@ -405,10 +421,13 @@ void App::draw_canvas_view(ImVec2 view_pos, ImVec2 view_size) {
     // hover, so the wheel is routed by position instead: anywhere over the
     // canvas and outside the dialog still zooms. Judging a preview without
     // being able to zoom is most of the reason these dialogs were awkward.
+    const native_pointer::Gestures& gestures = native_pointer::gestures();
+    const bool has_pinch = std::abs(gestures.magnify_factor - 1.0f) > 1e-4f;
+    const bool has_wheel_or_gesture = io.MouseWheel != 0.0f || gestures.has_precise_scroll || has_pinch;
     bool wheel_here = hovered;
-    if (!wheel_here && preview.active && io.MouseWheel != 0.0f) {
+    if (!wheel_here && preview.active && has_wheel_or_gesture) {
         const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
-        const ImVec2 m = io.MousePos;
+        const ImVec2 m = has_pinch ? ImVec2(gestures.magnify_x, gestures.magnify_y) : io.MousePos;
         if (m.x >= lo.x && m.x <= hi.x && m.y >= lo.y && m.y <= hi.y) {
             const ImGuiWindow* top = ImGui::GetCurrentContext()->NavWindow;
             const bool over_dialog = top && top->Flags & ImGuiWindowFlags_Modal &&
@@ -417,7 +436,19 @@ void App::draw_canvas_view(ImVec2 view_pos, ImVec2 view_size) {
             wheel_here = !over_dialog;
         }
     }
-    if (wheel_here && io.MouseWheel != 0.0f) zoom_about(io.MousePos, std::pow(1.15f, io.MouseWheel));
+    if (wheel_here) {
+        if (has_pinch) zoom_about(ImVec2(gestures.magnify_x, gestures.magnify_y), gestures.magnify_factor);
+        if (gestures.has_precise_scroll) {
+            if (io.KeyAlt || io.KeyCtrl || io.KeySuper) {
+                if (gestures.scroll_dy != 0.0f) zoom_about(io.MousePos, std::pow(1.01f, gestures.scroll_dy));
+            } else {
+                pan_x += gestures.scroll_dx;
+                pan_y += gestures.scroll_dy;
+            }
+        } else if (io.MouseWheel != 0.0f) {
+            zoom_about(io.MousePos, std::pow(1.15f, io.MouseWheel));
+        }
+    }
 
     const bool space = ImGui::IsKeyDown(ImGuiKey_Space);
     // Panning says so: with the Pan tool, while space is held, and while a

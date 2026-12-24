@@ -77,6 +77,15 @@ std::string App::default_ui_font() {
         std::error_code ec;
         if (fs::is_regular_file(path, ec)) return path.string();
     }
+#elif defined(__APPLE__)
+    // Avoid scanning and reading hundreds of system font files on every launch.
+    for (const char* candidate : {
+             "/System/Library/Fonts/Supplemental/Arial.ttf",
+             "/Library/Fonts/Arial.ttf",
+             "/System/Library/Fonts/Supplemental/Verdana.ttf"}) {
+        std::error_code ec;
+        if (fs::is_regular_file(candidate, ec)) return candidate;
+    }
 #endif
     ensure_fonts();
     static const char* const prefs[] = {"DejaVu Sans", "Liberation Sans", "Noto Sans", "Arial", "Segoe UI", "Ubuntu", "Cantarell"};
