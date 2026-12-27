@@ -1155,6 +1155,64 @@ def test_ui_scaling(f):
     f.do("file.close")
 
 
+def test_classic_parity(f):
+    section("classic workflow parity")
+    f.do("file.new", width=80, height=60, color="#102030")
+    f.do("layer.new")
+    f.do("select.rect", x0=10, y0=10, x1=30, y1=30)
+    f.do("edit.fill", color="#e04020")
+
+    # Duplicate window creates an independent document with the same layers.
+    f.do("file.duplicate")
+    check(f.state()["documents"] == 2, "file.duplicate opens a second document")
+    im = f.image()
+    check(im["width"] == 80 and im["height"] == 60, "duplicate keeps dimensions")
+    check(len(im["layers"]) == 2, "duplicate keeps all layers")
+    f.do("image.crop", x=10, y=10, width=40, height=30)
+    im = f.image()
+    check(im["width"] == 40 and im["height"] == 30, "image.crop crops to the requested rectangle")
+    f.do("image.canvas_size", width=60, height=50, anchor="center")
+    im = f.image()
+    check(im["width"] == 60 and im["height"] == 50, "image.canvas_size resizes the canvas")
+    f.do("file.close")
+
+    # Original document was untouched by edits to the duplicate.
+    im = f.image()
+    check(im["width"] == 80 and im["height"] == 60, "editing the duplicate leaves the original intact")
+
+    # Select move shifts selection bounds cleanly.
+    f.do("select.rect", x0=10, y0=10, x1=30, y1=30)
+    f.do("select.move", dx=15, dy=5)
+    im = f.image()
+    check(im.get("selection_bounds") == [25, 15, 45, 35], "select.move shifts selection bounds")
+
+    # Paste as new selection creates a floating selection; select.none defloats it.
+    f.do("edit.copy")
+    f.do("edit.paste_as_selection")
+    im = f.image()
+    check(len(im["layers"]) == 3 and im["layers"][-1]["name"] == "Floating Selection",
+          "edit.paste_as_selection inserts a Floating Selection layer")
+    check(im["selection"] is True, "edit.paste_as_selection activates a selection marquee")
+    f.do("select.none")
+    im = f.image()
+    check(len(im["layers"]) == 2 and im["selection"] is False,
+          "select.none defloats a floating selection into the layer beneath")
+
+    # Legacy compatibility commands added in the audit.
+    f.do("DuplicateWindow")
+    check(f.state()["documents"] == 2, "DuplicateWindow opens a duplicate document")
+    f.do("NewAdjustmentLayerColorBalance", Shadows=[10, 0, -5], PreserveLuminance=True)
+    check(any(L["type"] == "adjustment" for L in f.image()["layers"]),
+          "NewAdjustmentLayerColorBalance adds a Color Balance adjustment layer")
+    prefs = f.do("ReturnGeneralPreferences")
+    check("UndoLimit" in prefs, "ReturnGeneralPreferences reports undo limit")
+    locs = f.do("ReturnFileLocations")
+    check("ConfigDirectory" in locs, "ReturnFileLocations reports config directory")
+    f.do("GridGuideSnapProperties", GridHorizontalSpacing=16, SnapToGrid=True)
+    f.do("file.close")
+    f.do("file.close")
+
+
 def main():
     os.environ.setdefault("FIRN_WINDOW", "1280x800")
     firn = drive.binary(BUILD, "app", "firn")
@@ -1171,7 +1229,7 @@ def main():
         drive.recv_line(sock)
         f = Firn(sock)
         for case in (test_welcome_search, test_ui_scaling, test_api_surface, test_documents, test_view, test_layers, test_selection,
-                     test_painting_and_materials, test_edit_actions, test_tools_and_history, test_image_geometry, test_clipping_masks, test_background_work, test_lock_transparency, test_pass_through_groups, test_blend_ranges, test_metadata, test_drawing_api, test_node_editing, test_generate_action, test_right_button_selection, test_crop_and_text_gestures, test_new_image, test_command_palette, test_adjust_preview_view, test_effects_off_the_ui_thread, test_interaction_polish, test_saving_honesty, test_interchange_formats, test_tube_export, test_atomic_batches, test_discovery_v2):
+                     test_painting_and_materials, test_edit_actions, test_tools_and_history, test_image_geometry, test_clipping_masks, test_background_work, test_lock_transparency, test_pass_through_groups, test_blend_ranges, test_metadata, test_drawing_api, test_node_editing, test_generate_action, test_right_button_selection, test_crop_and_text_gestures, test_new_image, test_command_palette, test_adjust_preview_view, test_effects_off_the_ui_thread, test_interaction_polish, test_saving_honesty, test_interchange_formats, test_tube_export, test_atomic_batches, test_discovery_v2, test_classic_parity):
             case(f)
         sock.sendall(b"quit\n")
         sock.settimeout(10.0)

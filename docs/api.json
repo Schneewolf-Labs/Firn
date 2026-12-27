@@ -225,6 +225,17 @@
         "required": [],
         "type": "object"
       },
+      "name": "file.duplicate",
+      "summary": "Duplicate the current image into a new window"
+    },
+    {
+      "batch_safe": false,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
       "name": "edit.undo",
       "summary": "Undo one step"
     },
@@ -293,6 +304,17 @@
       },
       "name": "edit.paste_as_layer",
       "summary": "Paste the clipboard as a new layer"
+    },
+    {
+      "batch_safe": false,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "name": "edit.paste_as_selection",
+      "summary": "Paste the clipboard as a floating selection"
     },
     {
       "batch_safe": false,
@@ -494,6 +516,90 @@
       },
       "name": "image.crop_to_selection",
       "summary": "Crop to the selection"
+    },
+    {
+      "batch_safe": false,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "height": {
+            "description": "Crop height in pixels",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "width": {
+            "description": "Crop width in pixels",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "x": {
+            "description": "Left edge in image pixels",
+            "type": "integer",
+            "x-default-description": "0"
+          },
+          "y": {
+            "description": "Top edge in image pixels",
+            "type": "integer",
+            "x-default-description": "0"
+          }
+        },
+        "required": [
+          "width",
+          "height"
+        ],
+        "type": "object"
+      },
+      "name": "image.crop",
+      "summary": "Crop the image to a pixel rectangle"
+    },
+    {
+      "batch_safe": false,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor": {
+            "default": "center",
+            "description": "Where the existing image sits in the new canvas",
+            "enum": [
+              "top_left",
+              "top",
+              "top_right",
+              "left",
+              "center",
+              "right",
+              "bottom_left",
+              "bottom",
+              "bottom_right"
+            ],
+            "type": "string"
+          },
+          "height": {
+            "description": "New height in pixels",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset_x": {
+            "description": "Explicit horizontal offset in pixels (overrides anchor)",
+            "type": "integer"
+          },
+          "offset_y": {
+            "description": "Explicit vertical offset in pixels (overrides anchor)",
+            "type": "integer"
+          },
+          "width": {
+            "description": "New width in pixels",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "width",
+          "height"
+        ],
+        "type": "object"
+      },
+      "name": "image.canvas_size",
+      "summary": "Change the canvas size without scaling the picture"
     },
     {
       "batch_safe": false,
@@ -800,6 +906,28 @@
       },
       "name": "select.ellipse",
       "summary": "Select an ellipse inside a rectangle, in image pixels"
+    },
+    {
+      "batch_safe": true,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "dx": {
+            "description": "Horizontal offset in pixels",
+            "type": "integer",
+            "x-default-description": "0"
+          },
+          "dy": {
+            "description": "Vertical offset in pixels",
+            "type": "integer",
+            "x-default-description": "0"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "select.move",
+      "summary": "Shift the selection marquee by a pixel offset"
     },
     {
       "batch_safe": true,
@@ -2082,6 +2210,7 @@
     "ColorInc256",
     "ColoredEdges",
     "Colorize",
+    "CombineRGB",
     "ContentAwareFill",
     "ConvertToPath",
     "Copy",
@@ -2099,6 +2228,7 @@
     "DigitalCameraNoiseRemoval",
     "Dilate",
     "DropShadow",
+    "DuplicateWindow",
     "EdgePreservingSmooth",
     "Emboss",
     "EnableOptimizedScriptUndo",
@@ -2121,6 +2251,7 @@
     "GlowingEdges",
     "Grayscale",
     "Greyscale",
+    "GridGuideSnapProperties",
     "Halftone",
     "HistogramAdjustment",
     "HistogramEqualize",
@@ -2153,10 +2284,12 @@
     "ModifySelection",
     "Mosaic",
     "MotionBlur",
+    "MoveSelection",
     "Mover",
     "MsgBox",
     "NegativeImage",
     "NewAdjustmentLayer*",
+    "NewAdjustmentLayerColorBalance",
     "NewFile",
     "NewLayerGroup",
     "NewMaskLayerHide",
@@ -2168,6 +2301,8 @@
     "PageCurl",
     "PasteAsNewImage",
     "PasteAsNewLayer",
+    "PasteAsNewSelection",
+    "PasteGraphicAsNewImage",
     "PasteIntoSelection",
     "Pinch",
     "Pixelate",
@@ -2175,6 +2310,8 @@
     "RedoLastUndo",
     "Resize",
     "ResizeCanvas",
+    "ReturnFileLocations",
+    "ReturnGeneralPreferences",
     "ReturnImageInfo",
     "ReturnLayerProperties",
     "ReturnVectorObjectProperties",

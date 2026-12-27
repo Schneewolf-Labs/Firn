@@ -44,6 +44,8 @@ public:
 
     // Left-drag pans instead of reaching the tool.
     virtual bool pans_with_left_drag() const { return false; }
+    // Tool is actively consuming Backspace (e.g. removing polygon vertices).
+    virtual bool wants_backspace() const { return false; }
 };
 
 std::vector<std::unique_ptr<Tool>> make_default_tools();

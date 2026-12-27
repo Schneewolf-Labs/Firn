@@ -553,7 +553,41 @@ void App::select_all() {
 }
 
 void App::select_none() {
-    if (doc && doc->has_selection()) set_selection("Select None", Mask());
+    if (!doc) return;
+    if (has_floating_layer()) {
+        run(std::make_unique<StateEditCommand>("Select None", [](Document& d) {
+            for (size_t i = d.layer_count(); i-- > 0;) {
+                if (!d.layer(i).floating || !d.layer(i).is_raster()) continue;
+                if (i > 0 && d.layer(i - 1).is_raster()) {
+                    Image merged = d.composite_range(i - 1, i);
+                    d.layer(i - 1).pixels = std::move(merged);
+                    d.layer(i - 1).deep.reset();
+                    d.remove_layer(i);
+                    d.set_active_layer(static_cast<int>(i - 1));
+                } else {
+                    d.layer(i).floating = false;
+                }
+            }
+            d.set_selection(Mask());
+        }));
+        return;
+    }
+    if (doc->has_selection()) set_selection("Select None", Mask());
+}
+
+void App::move_selection(int dx, int dy) {
+    if (!doc || !doc->has_selection() || (dx == 0 && dy == 0)) return;
+    const Mask& src = doc->selection();
+    Mask moved(src.width(), src.height(), 0);
+    for (int y = 0; y < moved.height(); ++y) {
+        const int sy = y - dy;
+        if (sy < 0 || sy >= src.height()) continue;
+        for (int x = 0; x < moved.width(); ++x) {
+            const int sx = x - dx;
+            if (sx >= 0 && sx < src.width()) moved.at(x, y) = src.at(sx, sy);
+        }
+    }
+    set_selection("Move Selection", std::move(moved));
 }
 
 void App::select_invert() {
@@ -1147,6 +1181,50 @@ void App::cut() {
     copy();
     clear_selection();
     status = "Cut";
+}
+
+void App::duplicate_document() {
+    if (!doc) return;
+    const std::string src_title = doc_title;
+    auto copy = std::make_unique<Document>(doc->width(), doc->height());
+    copy->restore(doc->snapshot());
+    copy->guides_h() = doc->guides_h();
+    copy->guides_v() = doc->guides_v();
+    copy->assistants() = doc->assistants();
+    add_document(std::move(copy), "");
+    doc_title = "Copy of " + src_title;
+    status = "Duplicated " + src_title;
+}
+
+void App::paste_as_new_selection() {
+    if (!doc) return;
+    Image src;
+    raster::Rect b;
+    if (!clipboard_for_paste(src, b)) { status = "Nothing to paste"; return; }
+    Image piece = raster::crop(src, b);
+    if (piece.empty()) { status = "Nothing to paste"; return; }
+    Image px(doc->width(), doc->height(), Color{0, 0, 0, 0});
+    const int ox = std::max(0, (doc->width() - piece.width()) / 2);
+    const int oy = std::max(0, (doc->height() - piece.height()) / 2);
+    const int cw = std::min(piece.width(), doc->width() - ox);
+    const int ch = std::min(piece.height(), doc->height() - oy);
+    for (int y = 0; y < ch; ++y)
+        std::memcpy(px.data() + (static_cast<size_t>(oy + y) * px.width() + ox) * 4,
+                    piece.data() + static_cast<size_t>(y) * piece.width() * 4,
+                    static_cast<size_t>(cw) * 4);
+    Mask sel(doc->width(), doc->height(), 0);
+    for (size_t i = 0; i < sel.size(); ++i) sel.data()[i] = px.data()[i * 4 + 3];
+    run(std::make_unique<StateEditCommand>("Paste As New Selection", [px = std::move(px), sel = std::move(sel)](Document& d) {
+        const int at = d.active_layer() >= 0 ? d.active_layer() + 1 : static_cast<int>(d.layer_count());
+        const int depth = at > 0 && at - 1 < static_cast<int>(d.layer_count()) ? d.layer(static_cast<size_t>(at - 1)).depth : 0;
+        Layer& L = d.add_layer("Floating Selection", at);
+        L.depth = depth;
+        L.pixels = px;
+        L.floating = true;
+        d.set_active_layer(at);
+        d.set_selection(sel);
+    }));
+    status = "Pasted as new selection";
 }
 
 void App::paste_as_new_layer() {
@@ -1896,7 +1974,8 @@ void App::handle_shortcuts() {
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) redo();
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_N, false)) show_new_dialog = true;
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_O, false)) request_open();
-    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_P, false) && doc) show_print_dialog = true;
+    if (ctrl && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_P, false)) { if (doc && active_is_raster() && doc->has_selection()) promote_selection_to_layer(false); }
+    else if (ctrl && ImGui::IsKeyPressed(ImGuiKey_P, false) && doc) show_print_dialog = true;
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_W, false)) close_document(current_doc);
     if (ctrl && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_S, false)) request_save_as();
     else if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) save();
@@ -1905,23 +1984,39 @@ void App::handle_shortcuts() {
         run(std::make_unique<InvertCommand>(active_layer()));
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_A, false)) select_all();
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) select_none();
+    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_E, false)) paste_as_new_selection();
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_F, false)) { if (io.KeyShift) defloat(); else if (doc && doc->has_selection() && !has_floating_layer()) promote_selection_to_layer(true); }
     if (ctrl && io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_G, false)) layer_toggle_clipped();
+    if (ctrl && io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_V, false)) show_rulers = !show_rulers;
+    else if (ctrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) paste_as_new_image();
     if (ctrl && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_M, false)) show_marquee = !show_marquee;
     if (ctrl && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_C, false)) copy_merged();
     else if (ctrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) copy();
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_X, false)) cut();
-    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) paste_as_new_image();
     if (ctrl && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_L, false)) paste_into_selection();
     else if (ctrl && ImGui::IsKeyPressed(ImGuiKey_L, false)) paste_as_new_layer();
     if (ctrl && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Y, false)) repeat_last_effect();
     if (ctrl && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_R, false)) crop_to_selection();
+    else if (ctrl && io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_R, false)) show_guides = !show_guides;
+    else if (ctrl && ImGui::IsKeyPressed(ImGuiKey_R, false) && doc) show_rotate_dialog = true;
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_0, false)) { if (io.KeyAlt) { zoom = 1.0f; pan_x = pan_y = 0.0f; } else fit_requested = true; }
     if (ctrl) return;
-    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) clear_selection();
+    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) ||
+        (ImGui::IsKeyPressed(ImGuiKey_Backspace, false) && !tool().wants_backspace() && active_is_raster()))
+        clear_selection();
     if (ImGui::IsKeyPressed(ImGuiKey_Equal, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadAdd, false)) zoom_about(canvas_center, 1.25f);
     if (ImGui::IsKeyPressed(ImGuiKey_Minus, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract, false)) zoom_about(canvas_center, 0.8f);
-    if (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_I, false)) show_info_dialog = true;
+    if (io.KeyShift && !io.KeyAlt && !io.KeySuper) {
+        if (ImGui::IsKeyPressed(ImGuiKey_I, false)) show_info_dialog = true;
+        else if (ImGui::IsKeyPressed(ImGuiKey_D, false) && doc) duplicate_document();
+        else if (ImGui::IsKeyPressed(ImGuiKey_S, false) && doc) open_resize_dialog();
+        else if (ImGui::IsKeyPressed(ImGuiKey_B, false) && active_is_raster()) open_adjust = Adj::BrightnessContrast;
+        else if (ImGui::IsKeyPressed(ImGuiKey_L, false) && active_is_raster()) open_adjust = Adj::Levels;
+        else if (ImGui::IsKeyPressed(ImGuiKey_M, false) && active_is_raster()) open_adjust = Adj::Curves;
+        else if (ImGui::IsKeyPressed(ImGuiKey_G, false) && active_is_raster()) open_adjust = Adj::Gamma;
+        else if (ImGui::IsKeyPressed(ImGuiKey_H, false) && active_is_raster()) open_adjust = Adj::HSL;
+        else if (ImGui::IsKeyPressed(ImGuiKey_U, false) && active_is_raster()) open_adjust = Adj::Colorize;
+    }
 
     // Single-key tool shortcuts, as in the original (A pan, Z zoom, E dropper, B brush, X eraser, F fill).
     // A modifier means the key belongs to something else, such as Shift+I for Image Information.

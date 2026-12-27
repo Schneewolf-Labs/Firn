@@ -4951,7 +4951,33 @@ static void test_metadata() {
     std::remove(png.c_str()); std::remove(jpg.c_str()); std::remove(out.c_str()); std::remove(ora.c_str());
 }
 
+static void test_reduce_bit_depth() {
+    // 64x64 ramp spanning all RGB channels so 32K (RGB555) and 64K (RGB565)
+    // clearly differ from palette-limited 32/64 color reductions.
+    Image src(64, 64);
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x)
+            src.set(x, y, {static_cast<uint8_t>(x * 4), static_cast<uint8_t>(y * 4),
+                           static_cast<uint8_t>(((x + y) * 2) & 255), x == 0 && y == 0 ? uint8_t(0) : uint8_t(200)});
+
+    Image rgb555 = src;
+    raster::reduce_bit_depth(rgb555, 5, 5, 5, false);
+    CHECK(rgb555.get(0, 0).a == 0);
+    CHECK(rgb555.get(10, 10).a == 200);
+    CHECK(raster::count_colors(rgb555) > 256);   // 32K RGB555, not a 32-color palette
+
+    Image rgb565 = src;
+    raster::reduce_bit_depth(rgb565, 5, 6, 5, false);
+    CHECK(raster::count_colors(rgb565) > raster::count_colors(rgb555));  // extra green bit
+
+    Image dithered = src;
+    raster::reduce_bit_depth(dithered, 5, 5, 5, true);
+    CHECK(dithered.get(0, 0).a == 0);
+    CHECK(dithered.get(10, 10).a == 200);
+}
+
 int main() {
+    test_reduce_bit_depth();
     test_icc();
     test_parsers_survive_broken_files();
     test_box_blur();

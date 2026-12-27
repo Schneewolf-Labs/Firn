@@ -12,7 +12,7 @@ machine-readable JSON Schema, one schema per action.
 Replies are JSON. Success is `{"ok":true}` and whatever the action returns;
 a refusal comes back as a message and a non-zero exit from `firn-cli`.
 
-78 actions and 165 inherited command names.
+83 actions and 174 inherited command names.
 
 ## Documents
 
@@ -30,6 +30,15 @@ Batch-safe: no.
 ### `file.close`
 
 Close the current image, discarding changes.
+
+Batch-safe: no.
+
+Takes no parameters.
+
+
+### `file.duplicate`
+
+Duplicate the current image into a new window.
 
 Batch-safe: no.
 
@@ -205,6 +214,15 @@ Batch-safe: no.
 Takes no parameters.
 
 
+### `edit.paste_as_selection`
+
+Paste the clipboard as a floating selection.
+
+Batch-safe: no.
+
+Takes no parameters.
+
+
 ### `edit.paste_into_selection`
 
 Scale the clipboard into the selection.
@@ -277,6 +295,35 @@ Takes no parameters.
 
 
 ## The whole image
+
+### `image.canvas_size`
+
+Change the canvas size without scaling the picture.
+
+Batch-safe: no.
+
+| parameter | type | required | default | meaning |
+|---|---|---|---|---|
+| `width` | integer | yes |  | New width in pixels |
+| `height` | integer | yes |  | New height in pixels |
+| `anchor` | string (top_left, top, top_right, left, center, right, bottom_left, bottom, bottom_right) | no | `"center"` | Where the existing image sits in the new canvas |
+| `offset_x` | integer | no |  | Explicit horizontal offset in pixels (overrides anchor) |
+| `offset_y` | integer | no |  | Explicit vertical offset in pixels (overrides anchor) |
+
+
+### `image.crop`
+
+Crop the image to a pixel rectangle.
+
+Batch-safe: no.
+
+| parameter | type | required | default | meaning |
+|---|---|---|---|---|
+| `x` | integer | no | 0 | Left edge in image pixels |
+| `y` | integer | no | 0 | Top edge in image pixels |
+| `width` | integer | yes |  | Crop width in pixels |
+| `height` | integer | yes |  | Crop height in pixels |
+
 
 ### `image.crop_to_selection`
 
@@ -407,6 +454,18 @@ Invert the selection.
 Batch-safe: yes.
 
 Takes no parameters.
+
+
+### `select.move`
+
+Shift the selection marquee by a pixel offset.
+
+Batch-safe: yes.
+
+| parameter | type | required | default | meaning |
+|---|---|---|---|---|
+| `dx` | integer | no | 0 | Horizontal offset in pixels |
+| `dy` | integer | no | 0 | Vertical offset in pixels |
 
 
 ### `select.none`
@@ -1323,29 +1382,30 @@ means `NewAdjustmentLayerCurves` and its siblings.
 `BrushStrokes`, `Buttonize`, `Chrome`, `Clarify`, `ClearSelection`, `ColorAdjustBrightnessContrast`,
 `ColorAdjustChannelMixer`, `ColorAdjustColorBalance`, `ColorAdjustCurves`, `ColorAdjustGammaCorrect`, `ColorAdjustHSL`, `ColorAdjustHueMap`,
 `ColorAdjustLevels`, `ColorAdjustThreshold`, `ColorInc16`, `ColorInc256`, `ColoredEdges`, `Colorize`,
-`ContentAwareFill`, `ConvertToPath`, `Copy`, `CountImageColors`, `Crop`, `CropToSelection`,
-`Cut`, `DecreaseColorsTo16`, `DecreaseColorsTo16Million`, `DecreaseColorsTo2`, `DecreaseColorsTo256`, `DecreaseColorsToX`,
-`DeleteLayer`, `Despeckle`, `DigitalCameraNoiseRemoval`, `Dilate`, `DropShadow`, `EdgePreservingSmooth`,
-`Emboss`, `EnableOptimizedScriptUndo`, `EnhanceEdges`, `EnhanceEdgesMore`, `Erode`, `ExportTube`,
-`FadeCorrection`, `FileClose`, `FileOpen`, `FileSave`, `FileSaveAs`, `Fill`,
-`FindEdges`, `Flip`, `FloatSelection`, `GaussianBlur`, `GetMaterial`, `GetRasterSelectionRect`,
-`GlowingEdges`, `Grayscale`, `Greyscale`, `Halftone`, `HistogramAdjustment`, `HistogramEqualize`,
-`HistogramStretch`, `ImageInfo`, `IncreaseColorsTo16Bit`, `IncreaseColorsTo16Million`, `InnerBevel`, `JPEGArtifactRemoval`,
-`Kaleidoscope`, `LayerArrange`, `LayerArrangeMoveDown`, `LayerArrangeMoveIn`, `LayerArrangeMoveOut`, `LayerArrangeMoveUp`,
-`LayerArrangeToBottom`, `LayerArrangeToTop`, `LayerArrangeUngroup`, `LayerConvertToRaster`, `LayerDuplicate`, `LayerMergeAll`,
-`LayerMergeDown`, `LayerMergeVisible`, `LayerPromoteBackground`, `LayerProperties`, `LayerSetVisibility`, `MaskShowAll`,
-`Median`, `Mirror`, `ModifySelection`, `Mosaic`, `MotionBlur`, `Mover`,
-`MsgBox`, `NegativeImage`, `NewAdjustmentLayer*`, `NewFile`, `NewLayerGroup`, `NewMaskLayerHide`,
-`NewMaskLayerShow`, `NewRasterLayer`, `NewVectorLayer`, `NodeEditAddPath`, `OneStepPhotoFix`, `PageCurl`,
-`PasteAsNewImage`, `PasteAsNewLayer`, `PasteIntoSelection`, `Pinch`, `Pixelate`, `Posterize`,
-`RedoLastUndo`, `Resize`, `ResizeCanvas`, `ReturnImageInfo`, `ReturnLayerProperties`, `ReturnVectorObjectProperties`,
-`Ripple`, `Rotate`, `SaltAndPepper`, `SavePalette`, `SelectAll`, `SelectContract`,
-`SelectDocument`, `SelectExpand`, `SelectFeather`, `SelectInvert`, `SelectLayer`, `SelectLoadAlpha`,
-`SelectNone`, `SelectPreviousTool`, `SelectPromote`, `SelectSaveAlpha`, `SelectSmooth`, `SelectTool`,
-`Selection`, `Sepia`, `SetMaterial`, `Sharpen`, `SharpenMore`, `ShowGrid`,
-`ShowGuides`, `Soften`, `SoftenMore`, `Solarize`, `Spherize`, `SplitToCMYK`,
-`SplitToHSL`, `SplitToRGB`, `TextEx`, `Twirl`, `UndoLastCmd`, `UnsharpMask`,
-`UserDefinedFilter`, `Wave`, `Weave`
+`CombineRGB`, `ContentAwareFill`, `ConvertToPath`, `Copy`, `CountImageColors`, `Crop`,
+`CropToSelection`, `Cut`, `DecreaseColorsTo16`, `DecreaseColorsTo16Million`, `DecreaseColorsTo2`, `DecreaseColorsTo256`,
+`DecreaseColorsToX`, `DeleteLayer`, `Despeckle`, `DigitalCameraNoiseRemoval`, `Dilate`, `DropShadow`,
+`DuplicateWindow`, `EdgePreservingSmooth`, `Emboss`, `EnableOptimizedScriptUndo`, `EnhanceEdges`, `EnhanceEdgesMore`,
+`Erode`, `ExportTube`, `FadeCorrection`, `FileClose`, `FileOpen`, `FileSave`,
+`FileSaveAs`, `Fill`, `FindEdges`, `Flip`, `FloatSelection`, `GaussianBlur`,
+`GetMaterial`, `GetRasterSelectionRect`, `GlowingEdges`, `Grayscale`, `Greyscale`, `GridGuideSnapProperties`,
+`Halftone`, `HistogramAdjustment`, `HistogramEqualize`, `HistogramStretch`, `ImageInfo`, `IncreaseColorsTo16Bit`,
+`IncreaseColorsTo16Million`, `InnerBevel`, `JPEGArtifactRemoval`, `Kaleidoscope`, `LayerArrange`, `LayerArrangeMoveDown`,
+`LayerArrangeMoveIn`, `LayerArrangeMoveOut`, `LayerArrangeMoveUp`, `LayerArrangeToBottom`, `LayerArrangeToTop`, `LayerArrangeUngroup`,
+`LayerConvertToRaster`, `LayerDuplicate`, `LayerMergeAll`, `LayerMergeDown`, `LayerMergeVisible`, `LayerPromoteBackground`,
+`LayerProperties`, `LayerSetVisibility`, `MaskShowAll`, `Median`, `Mirror`, `ModifySelection`,
+`Mosaic`, `MotionBlur`, `MoveSelection`, `Mover`, `MsgBox`, `NegativeImage`,
+`NewAdjustmentLayer*`, `NewAdjustmentLayerColorBalance`, `NewFile`, `NewLayerGroup`, `NewMaskLayerHide`, `NewMaskLayerShow`,
+`NewRasterLayer`, `NewVectorLayer`, `NodeEditAddPath`, `OneStepPhotoFix`, `PageCurl`, `PasteAsNewImage`,
+`PasteAsNewLayer`, `PasteAsNewSelection`, `PasteGraphicAsNewImage`, `PasteIntoSelection`, `Pinch`, `Pixelate`,
+`Posterize`, `RedoLastUndo`, `Resize`, `ResizeCanvas`, `ReturnFileLocations`, `ReturnGeneralPreferences`,
+`ReturnImageInfo`, `ReturnLayerProperties`, `ReturnVectorObjectProperties`, `Ripple`, `Rotate`, `SaltAndPepper`,
+`SavePalette`, `SelectAll`, `SelectContract`, `SelectDocument`, `SelectExpand`, `SelectFeather`,
+`SelectInvert`, `SelectLayer`, `SelectLoadAlpha`, `SelectNone`, `SelectPreviousTool`, `SelectPromote`,
+`SelectSaveAlpha`, `SelectSmooth`, `SelectTool`, `Selection`, `Sepia`, `SetMaterial`,
+`Sharpen`, `SharpenMore`, `ShowGrid`, `ShowGuides`, `Soften`, `SoftenMore`,
+`Solarize`, `Spherize`, `SplitToCMYK`, `SplitToHSL`, `SplitToRGB`, `TextEx`,
+`Twirl`, `UndoLastCmd`, `UnsharpMask`, `UserDefinedFilter`, `Wave`, `Weave`
 
 ## Tools
 
