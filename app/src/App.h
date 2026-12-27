@@ -90,6 +90,7 @@ struct App {
     void stash_current();               // App members -> docs[current_doc]
     void activate_document(int index);
     void add_document(std::unique_ptr<firn::Document> d, const std::string& path);
+    void duplicate_document();
     void close_document(int index, bool force = false);
     void request_quit();
     std::string document_title(int index) const;
@@ -648,6 +649,7 @@ struct App {
     void apply_selection_gesture(const char* name, firn::Mask shape);  // combine per sel_mode + feather
     void select_all();
     void select_none();
+    void move_selection(int dx, int dy);
     void select_invert();
     void copy_image(firn::Image out, const char* what);   // both clipboards, cut to the selection
     void copy();
@@ -696,6 +698,7 @@ struct App {
     void cut();
     void clear_selection();
     void paste_as_new_layer();
+    void paste_as_new_selection();
     void paste_as_new_image();
     bool clipboard_for_paste(firn::Image& px, firn::raster::Rect& bounds);   // system clipboard, else the internal one
     bool show_alpha_save_dialog = false;

@@ -188,6 +188,13 @@ std::vector<Action> build() {
             app.revert();
             return ok_json();
         });
+    add("file.duplicate", "Duplicate the current image into a new window", {},
+        [](App& app, const Value&, bool* ok) {
+            std::string e;
+            if (!need_doc(app, ok, e)) return e;
+            app.duplicate_document();
+            return ok_json();
+        });
 
     // --- history and clipboard ---
     add("edit.undo", "Undo one step", {}, [](App& app, const Value&, bool*) { app.undo(); return ok_json(); });
@@ -200,6 +207,8 @@ std::vector<Action> build() {
     add("edit.paste_as_image", "Paste the clipboard as a new image", {}, [](App& app, const Value&, bool*) { app.paste_as_new_image(); return ok_json(); });
     add("edit.paste_as_layer", "Paste the clipboard as a new layer", {},
         [](App& app, const Value&, bool* ok) { std::string e; if (!need_doc(app, ok, e)) return e; app.paste_as_new_layer(); return ok_json(); });
+    add("edit.paste_as_selection", "Paste the clipboard as a floating selection", {},
+        [](App& app, const Value&, bool* ok) { std::string e; if (!need_doc(app, ok, e)) return e; app.paste_as_new_selection(); return ok_json(); });
     add("edit.paste_into_selection", "Scale the clipboard into the selection", {},
         [](App& app, const Value&, bool* ok) { std::string e; if (!need_raster(app, ok, e)) return e; app.paste_into_selection(); return ok_json(); });
     add("edit.clear", "Clear the selection", {},
@@ -276,6 +285,54 @@ std::vector<Action> build() {
         });
     add("image.crop_to_selection", "Crop to the selection", {},
         [](App& app, const Value&, bool* ok) { std::string e; if (!need_doc(app, ok, e)) return e; app.crop_to_selection(); return ok_json(); });
+    add("image.crop", "Crop the image to a pixel rectangle",
+        {{"x", "integer", "Left edge in image pixels", false, nullptr, "0"},
+         {"y", "integer", "Top edge in image pixels", false, nullptr, "0"},
+         {"width", "integer", "Crop width in pixels", true, nullptr, nullptr, R"({"minimum":1})"},
+         {"height", "integer", "Crop height in pixels", true, nullptr, nullptr, R"({"minimum":1})"}},
+        [](App& app, const Value& p, bool* ok) {
+            std::string e;
+            if (!need_doc(app, ok, e)) return e;
+            const int x = num(p, "x", 0), y = num(p, "y", 0);
+            const int w = num(p, "width", 0), h = num(p, "height", 0);
+            if (w <= 0 || h <= 0) return fail(ok, "image.crop needs positive width and height");
+            const int x0 = std::clamp(x, 0, app.doc->width());
+            const int y0 = std::clamp(y, 0, app.doc->height());
+            const int x1 = std::clamp(x + w, 0, app.doc->width());
+            const int y1 = std::clamp(y + h, 0, app.doc->height());
+            if (x1 <= x0 || y1 <= y0) return fail(ok, "image.crop rectangle is outside the image");
+            app.tool().cancel(app);
+            app.run(std::make_unique<firn::CropCommand>(firn::raster::Rect{x0, y0, x1, y1}));
+            app.fit_requested = true;
+            return ok_json();
+        });
+    add("image.canvas_size", "Change the canvas size without scaling the picture",
+        {{"width", "integer", "New width in pixels", true, nullptr, nullptr, R"({"minimum":1})"},
+         {"height", "integer", "New height in pixels", true, nullptr, nullptr, R"({"minimum":1})"},
+         {"anchor", "string", "Where the existing image sits in the new canvas", false,
+          "top_left,top,top_right,left,center,right,bottom_left,bottom,bottom_right", "center"},
+         {"offset_x", "integer", "Explicit horizontal offset in pixels (overrides anchor)"},
+         {"offset_y", "integer", "Explicit vertical offset in pixels (overrides anchor)"}},
+        [](App& app, const Value& p, bool* ok) {
+            std::string e;
+            if (!need_doc(app, ok, e)) return e;
+            const int w = num(p, "width", 0), h = num(p, "height", 0);
+            if (w <= 0 || h <= 0) return fail(ok, "image.canvas_size needs positive width and height");
+            if (static_cast<int64_t>(w) * h > std::numeric_limits<int>::max()) return fail(ok, "image.canvas_size exceeds the pixel index range");
+            const std::string anchor = str(p, "anchor", "center");
+            const int dx_full = w - app.doc->width(), dy_full = h - app.doc->height();
+            int ox = dx_full / 2, oy = dy_full / 2;
+            if (anchor == "top_left" || anchor == "left" || anchor == "bottom_left") ox = 0;
+            else if (anchor == "top_right" || anchor == "right" || anchor == "bottom_right") ox = dx_full;
+            if (anchor == "top_left" || anchor == "top" || anchor == "top_right") oy = 0;
+            else if (anchor == "bottom_left" || anchor == "bottom" || anchor == "bottom_right") oy = dy_full;
+            if (p.find("offset_x")) ox = num(p, "offset_x", ox);
+            if (p.find("offset_y")) oy = num(p, "offset_y", oy);
+            app.tool().cancel(app);
+            app.run(std::make_unique<firn::CanvasSizeCommand>(w, h, ox, oy, app.background_fill()));
+            app.fit_requested = true;
+            return ok_json();
+        });
 
     add("image.metadata", "List the Exif tags and text notes the image carries", {},
         [](App& app, const Value&, bool* ok) {
@@ -467,6 +524,15 @@ std::vector<Action> build() {
             app.set_selection("Select Ellipse", std::move(m));
             return ok_json();
         });
+    add("select.move", "Shift the selection marquee by a pixel offset",
+        {{"dx", "integer", "Horizontal offset in pixels", false, nullptr, "0"},
+         {"dy", "integer", "Vertical offset in pixels", false, nullptr, "0"}},
+        [](App& app, const Value& p, bool* ok) {
+            std::string e;
+            if (!need_doc(app, ok, e) || !need_selection(app, ok, e)) return e;
+            app.move_selection(num(p, "dx", 0), num(p, "dy", 0));
+            return ok_json();
+        });
 
     // --- layers ---
     add("layer.new", "Add a raster layer", {}, [](App& app, const Value&, bool* ok) { std::string e; if (!need_doc(app, ok, e)) return e; app.layer_new(); return ok_json(); });
@@ -614,7 +680,7 @@ std::vector<Action> build() {
     for (auto& entry : a) {
         const std::string name(entry.name);
         if (name == "layer.new" || name == "layer.new_vector" || name == "layer.properties" || name == "layer.select" ||
-            name == "select.all" || name == "select.none" || name == "select.invert" || name == "select.rect" || name == "select.ellipse") entry.batch_safe = true;
+            name == "select.all" || name == "select.none" || name == "select.invert" || name == "select.rect" || name == "select.ellipse" || name == "select.move") entry.batch_safe = true;
     }
     return a;
 }

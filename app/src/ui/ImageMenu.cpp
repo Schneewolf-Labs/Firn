@@ -26,9 +26,15 @@ void App::image_count_colors() {
 
 void App::image_decrease_depth(int colors, bool dither) {
     if (!doc || !active_is_raster()) return;
-    const std::string name = colors <= 2 ? "Decrease Color Depth (2 Colors)" : "Decrease Color Depth (" + std::to_string(colors) + " Colors)";
+    std::string name;
+    if (colors <= 2) name = "Decrease Color Depth (2 Colors)";
+    else if (colors >= 65536) name = "Decrease Color Depth (64K Colors)";
+    else if (colors >= 32768) name = "Decrease Color Depth (32K Colors)";
+    else name = "Decrease Color Depth (" + std::to_string(colors) + " Colors)";
     run(std::make_unique<AdjustCommand>(active_layer(), name, [colors, dither](Image& img) {
         if (colors <= 2) raster::to_monochrome(img, dither);
+        else if (colors >= 65536) raster::reduce_bit_depth(img, 5, 6, 5, dither);
+        else if (colors >= 32768) raster::reduce_bit_depth(img, 5, 5, 5, dither);
         else raster::apply_palette(img, raster::median_cut_palette(img, colors), dither);
     }));
 }

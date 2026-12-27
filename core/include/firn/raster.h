@@ -217,6 +217,7 @@ size_t count_colors(const Image& img);                                        //
 std::vector<Color> median_cut_palette(const Image& img, int colors);          // 2..256 entries
 void apply_palette(Image& img, const std::vector<Color>& palette, bool dither);   // nearest color, optional error diffusion
 void to_monochrome(Image& img, bool dither);                                  // black and white
+void reduce_bit_depth(Image& img, int r_bits, int g_bits, int b_bits, bool dither);  // RGB555 (32K) / RGB565 (64K)
 // Channel splitting and combining: mode 0 RGB, 1 HSL, 2 CMYK (four planes).
 std::vector<Image> split_channels(const Image& img, int mode);
 Image combine_channels(const std::vector<Image>& planes, int mode);

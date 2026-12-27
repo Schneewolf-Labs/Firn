@@ -187,6 +187,7 @@ void App::draw_menu(MenuBuilder& m) {
         m.item("Copy Merged", "Ctrl+Shift+C", has_doc, [=, this] { copy_merged(); });
         m.item("Paste As New Image", "Ctrl+V", true, [=, this] { paste_as_new_image(); });
         m.item("Paste As New Layer", "Ctrl+L", has_doc, [=, this] { paste_as_new_layer(); });
+        m.item("Paste As New Selection", "Ctrl+E", has_doc, [=, this] { paste_as_new_selection(); });
         m.item("Paste Into Selection", "Ctrl+Shift+L", has_layer && doc->has_selection(), [=, this] { paste_into_selection(); });
         m.item("Clear", "Delete", has_layer, [=, this] { clear_selection(); });
         m.item("Generative Fill...", nullptr, has_layer && doc->has_selection() && generate_configured(), [=, this] { menu_state->generate_prompt[0] = 0; menu_state->generate_whole = false; show_generate_dialog = true; }, false,
@@ -209,9 +210,9 @@ void App::draw_menu(MenuBuilder& m) {
         m.item("Actual Size", "Ctrl+Alt+0", has_doc, [=, this] { zoom = 1.0f; pan_x = pan_y = 0.0f; });
         m.item("Zoom to Selection", nullptr, has_doc && doc->has_selection(), [=, this] { zoom_to_selection(); });
         m.separator();
-        m.toggle("Rulers", nullptr, &show_rulers);
+        m.toggle("Rulers", "Ctrl+Alt+V", &show_rulers);
         m.toggle("Grid", nullptr, &show_grid);
-        m.toggle("Guides", nullptr, &show_guides);
+        m.toggle("Guides", "Ctrl+Alt+R", &show_guides);
         m.toggle("Mask Overlay", nullptr, &show_mask_overlay);
         m.toggle("Snap to Guides", nullptr, &snap_to_guides);
         m.toggle("Snap to Grid", nullptr, &snap_to_grid);
@@ -235,12 +236,12 @@ void App::draw_menu(MenuBuilder& m) {
             m.item("Rotate Clockwise 90", nullptr, true, [=, this] { rotate(90.0f); });
             m.item("Rotate Counter-clockwise 90", nullptr, true, [=, this] { rotate(-90.0f); });
             m.item("Rotate 180", nullptr, true, [=, this] { rotate(180.0f); });
-            m.item("Free Rotate...", nullptr, true, [=, this] { show_rotate_dialog = true; });
+            m.item("Free Rotate...", "Ctrl+R", true, [=, this] { show_rotate_dialog = true; });
             m.end_menu();
         }
         m.separator();
         m.item("Crop to Selection", "Ctrl+Shift+R", has_doc && doc->has_selection(), [=, this] { crop_to_selection(); });
-        m.item("Resize...", nullptr, has_doc, [=, this] { open_resize_dialog(); });
+        m.item("Resize...", "Shift+S", has_doc, [=, this] { open_resize_dialog(); });
         // Enlarging with a model rather than a filter. Only offered when the
         // configured server actually has one, since it is the server that
         // decides whether this is possible at all.
@@ -258,8 +259,8 @@ void App::draw_menu(MenuBuilder& m) {
             m.item("2 Colors...", nullptr, true, [=, this] { depth_colors = 2; show_depth_dialog = true; });
             m.item("16 Colors...", nullptr, true, [=, this] { depth_colors = 16; show_depth_dialog = true; });
             m.item("256 Colors...", nullptr, true, [=, this] { depth_colors = 256; show_depth_dialog = true; });
-            m.item("32K Colors", nullptr, true, [=, this] { image_decrease_depth(32, false); });
-            m.item("64K Colors", nullptr, true, [=, this] { image_decrease_depth(64, false); });
+            m.item("32K Colors", nullptr, true, [=, this] { image_decrease_depth(32768, false); });
+            m.item("64K Colors", nullptr, true, [=, this] { image_decrease_depth(65536, false); });
             m.item("8 Bits per Channel", nullptr, has_doc && doc->bit_depth() == 16, [=, this] { run(std::make_unique<StateEditCommand>("Decrease to 8 Bits per Channel", [](Document& d) { d.set_bit_depth(8); })); });
             m.end_menu();
         }
@@ -321,12 +322,12 @@ void App::draw_menu(MenuBuilder& m) {
         m.item("Color to Alpha...", nullptr, has_layer, [=, this] { open_adjust = Adj::ColorToAlpha; });
         m.separator();
         if (m.begin_menu("Brightness and Contrast", has_layer)) {
-            m.item("Brightness/Contrast...", nullptr, true, [=, this] { open_adjust = Adj::BrightnessContrast; });
-            m.item("Curves...", nullptr, true, [=, this] { open_adjust = Adj::Curves; });
-            m.item("Gamma Correction...", nullptr, true, [=, this] { open_adjust = Adj::Gamma; });
+            m.item("Brightness/Contrast...", "Shift+B", true, [=, this] { open_adjust = Adj::BrightnessContrast; });
+            m.item("Curves...", "Shift+M", true, [=, this] { open_adjust = Adj::Curves; });
+            m.item("Gamma Correction...", "Shift+G", true, [=, this] { open_adjust = Adj::Gamma; });
             m.item("Histogram Equalize", nullptr, true, [=, this] { run(std::make_unique<AdjustCommand>(layer, "Histogram Equalize", adjust::histogram_equalize)); });
             m.item("Histogram Stretch", nullptr, true, [=, this] { run(std::make_unique<AdjustCommand>(layer, "Histogram Stretch", adjust::histogram_stretch)); });
-            m.item("Levels...", nullptr, true, [=, this] { open_adjust = Adj::Levels; });
+            m.item("Levels...", "Shift+L", true, [=, this] { open_adjust = Adj::Levels; });
             m.item("Threshold...", nullptr, true, [=, this] { open_adjust = Adj::Threshold; });
             m.end_menu();
         }
@@ -336,9 +337,9 @@ void App::draw_menu(MenuBuilder& m) {
             m.end_menu();
         }
         if (m.begin_menu("Hue and Saturation", has_layer)) {
-            m.item("Colorize...", nullptr, true, [=, this] { open_adjust = Adj::Colorize; });
+            m.item("Colorize...", "Shift+U", true, [=, this] { open_adjust = Adj::Colorize; });
             m.item("Hue Map...", nullptr, true, [=, this] { open_adjust = Adj::HueMap; });
-            m.item("Hue/Saturation/Lightness...", nullptr, true, [=, this] { open_adjust = Adj::HSL; });
+            m.item("Hue/Saturation/Lightness...", "Shift+H", true, [=, this] { open_adjust = Adj::HSL; });
             m.end_menu();
         }
         if (m.begin_menu("Add/Remove Noise", has_layer)) {
@@ -568,6 +569,8 @@ void App::draw_menu(MenuBuilder& m) {
         m.end_menu();
     }
     if (m.begin_menu("Window")) {
+        m.item("Duplicate", "Shift+D", has_doc, [=, this] { duplicate_document(); });
+        m.separator();
         for (int i = 0; i < static_cast<int>(docs.size()); ++i) {
             const std::string label = document_title(i) + (document_modified(i) ? "*" : "");
             m.push_id(i);

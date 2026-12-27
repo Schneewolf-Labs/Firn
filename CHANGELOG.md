@@ -6,6 +6,38 @@ section into the next version.
 
 ## Unreleased
 
+### Added
+- Window > Duplicate (`Shift+D`, `file.duplicate`, `DuplicateWindow`) duplicates
+  the active document with all layers, masks, vectors, metadata, ICC profile,
+  guides, and assistants into a new independent window.
+- Edit > Paste As New Selection (`Ctrl+E`, `edit.paste_as_selection`,
+  `PasteAsNewSelection`) pastes the clipboard as a floating selection that can
+  be positioned and defloated with `Ctrl+D` (`Select None`) or `Ctrl+Shift+F`.
+- Classic keyboard shortcuts: `Shift+S` (Resize), `Ctrl+R` (Free Rotate),
+  `Ctrl+Shift+P` (Promote Selection to Layer), `Shift+B`/`L`/`M`/`G`/`H`/`U`
+  (Brightness/Contrast, Levels, Curves, Gamma, HSL, Colorize), `Ctrl+Alt+V`
+  (Rulers), `Ctrl+Alt+R` (Guides), and `Backspace` for Edit > Clear (fixing
+  the Delete key on MacBook keyboards).
+- Brush `Shift+Click` straight-line strokes connecting from the previous stroke
+  endpoint, and `Alt+Click` temporary dropper sampling in Paint Brush, Airbrush,
+  and Flood Fill.
+- Dropper tool Sample Size (`1x1`, `3x3`, `5x5`, `11x11`) and "Use all layers"
+  options, reading from the cached composite instead of recompositing on every
+  drag event.
+- Typed actions `image.crop`, `image.canvas_size`, `select.move`,
+  `file.duplicate`, and `edit.paste_as_selection`, plus 9 additional legacy
+  script commands (`DuplicateWindow`, `PasteAsNewSelection`,
+  `PasteGraphicAsNewImage`, `MoveSelection`, `NewAdjustmentLayerColorBalance`,
+  `CombineRGB`, `GridGuideSnapProperties`, `ReturnGeneralPreferences`,
+  `ReturnFileLocations`).
+
+### Fixed
+- Image > Decrease Color Depth > 32K Colors and 64K Colors now quantize to
+  15-bit RGB555 (32,768 colors) and 16-bit RGB565 (65,536 colors) instead of
+  32- and 64-color palettes.
+- Selection tool bare clicks without a drag now only clear the selection in
+  Replace mode, preserving existing selections when holding `Shift` or `Ctrl`.
+
 ## 0.11.0 (2026-12-24)
 
 ### Added

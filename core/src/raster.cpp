@@ -1161,6 +1161,51 @@ void to_monochrome(Image& img, bool dither) {
     apply_palette(img, {{0, 0, 0, 255}, {255, 255, 255, 255}}, dither);
 }
 
+void reduce_bit_depth(Image& img, int r_bits, int g_bits, int b_bits, bool dither) {
+    if (img.empty()) return;
+    const int bits[3] = {std::clamp(r_bits, 1, 8), std::clamp(g_bits, 1, 8), std::clamp(b_bits, 1, 8)};
+    uint8_t lut[3][256];
+    for (int c = 0; c < 3; ++c) {
+        const int max_q = (1 << bits[c]) - 1;
+        for (int v = 0; v < 256; ++v) {
+            const int q = (v * max_q + 127) / 255;
+            lut[c][v] = static_cast<uint8_t>((q * 255 + max_q / 2) / max_q);
+        }
+    }
+    const int w = img.width(), h = img.height();
+    if (!dither) {
+        uint8_t* p = img.data();
+        const size_t n = img.size_bytes();
+        for (size_t i = 0; i < n; i += 4) {
+            if (!p[i + 3]) continue;
+            p[i + 0] = lut[0][p[i + 0]];
+            p[i + 1] = lut[1][p[i + 1]];
+            p[i + 2] = lut[2][p[i + 2]];
+        }
+        return;
+    }
+    std::vector<float> err(static_cast<size_t>(w + 2) * 2 * 3, 0.0f);
+    auto E = [&](int row, int x, int c) -> float& { return err[(static_cast<size_t>(row) * (w + 2) + x + 1) * 3 + c]; };
+    for (int y = 0; y < h; ++y) {
+        const int cur = y & 1, nxt = cur ^ 1;
+        for (int x = -1; x <= w; ++x) for (int c = 0; c < 3; ++c) E(nxt, x, c) = 0.0f;
+        for (int x = 0; x < w; ++x) {
+            uint8_t* p = img.data() + (static_cast<size_t>(y) * w + x) * 4;
+            if (!p[3]) continue;
+            for (int c = 0; c < 3; ++c) {
+                const int v = std::clamp(static_cast<int>(std::lround(p[c] + E(cur, x, c))), 0, 255);
+                const uint8_t q = lut[c][v];
+                const int e = v - q;
+                p[c] = q;
+                E(cur, x + 1, c) += e * 7.0f / 16.0f;
+                E(nxt, x - 1, c) += e * 3.0f / 16.0f;
+                E(nxt, x, c) += e * 5.0f / 16.0f;
+                E(nxt, x + 1, c) += e * 1.0f / 16.0f;
+            }
+        }
+    }
+}
+
 namespace {
 Image gray_plane(int w, int h) { return Image(w, h, {0, 0, 0, 255}); }
 void set_gray(Image& img, int x, int y, int v) { uint8_t* p = img.data() + (static_cast<size_t>(y) * img.width() + x) * 4; p[0] = p[1] = p[2] = static_cast<uint8_t>(std::clamp(v, 0, 255)); p[3] = 255; }

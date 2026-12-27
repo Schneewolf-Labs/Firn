@@ -391,7 +391,97 @@ std::string App::do_command(const std::string& name, const Value& p, bool* ok) {
     if (name == "Cut") { if (auto e = need_doc(); !e.empty()) return e; cut(); return json::dump(result_ok()); }
     if (name == "ClearSelection") { if (auto e = need_doc(); !e.empty()) return e; clear_selection(); return json::dump(result_ok()); }
     if (name == "PasteAsNewLayer") { if (auto e = need_doc(); !e.empty()) return e; paste_as_new_layer(); return json::dump(result_ok()); }
-    if (name == "PasteAsNewImage") { paste_as_new_image(); return json::dump(result_ok()); }
+    if (name == "PasteAsNewSelection") { if (auto e = need_doc(); !e.empty()) return e; paste_as_new_selection(); return json::dump(result_ok()); }
+    if (name == "PasteAsNewImage" || name == "PasteGraphicAsNewImage") { paste_as_new_image(); return json::dump(result_ok()); }
+    if (name == "DuplicateWindow") { if (auto e = need_doc(); !e.empty()) return e; duplicate_document(); return json::dump(result_ok()); }
+    if (name == "MoveSelection") {
+        if (auto e = need_doc(); !e.empty()) return e;
+        int dx = static_cast<int>(num("OffsetX", 0));
+        int dy = static_cast<int>(num("OffsetY", 0));
+        const Value& mv = p.get("MoveBy");
+        if (mv.is_array() && mv.size() >= 2) {
+            dx = static_cast<int>(std::lround(mv[0].as_number(0)));
+            dy = static_cast<int>(std::lround(mv[1].as_number(0)));
+        }
+        move_selection(dx, dy);
+        return json::dump(result_ok());
+    }
+    if (name == "GridGuideSnapProperties") {
+        if (p.find("GridHorizontalSpacing")) grid_spacing = std::clamp(static_cast<int>(num("GridHorizontalSpacing", grid_spacing)), 1, 1000);
+        if (p.find("SnapToGrid")) snap_to_grid = flag("SnapToGrid", snap_to_grid);
+        if (p.find("SnapToGuides")) snap_to_guides = flag("SnapToGuides", snap_to_guides);
+        return json::dump(result_ok());
+    }
+    if (name == "ReturnGeneralPreferences") {
+        Value r = result_ok();
+        r.set("UndoLimit", Value::number(config.undo_limit));
+        r.set("UndoMemoryMB", Value::number(config.undo_memory_mb));
+        r.set("AutosaveMinutes", Value::number(config.autosave_minutes));
+        r.set("JpegQuality", Value::number(config.jpeg_quality));
+        r.set("Theme", Value::string(config.theme));
+        r.set("UIScale", Value::number(ui_scale));
+        return json::dump(r);
+    }
+    if (name == "ReturnFileLocations") {
+        Value r = result_ok();
+        const std::string dir = Config::directory();
+        r.set("ConfigDirectory", Value::string(dir));
+        r.set("Brushes", Value::string(dir + "/brushes"));
+        r.set("Tubes", Value::string(dir + "/tubes"));
+        r.set("Textures", Value::string(dir + "/textures"));
+        r.set("Frames", Value::string(dir + "/frames"));
+        r.set("LastDirectory", Value::string(config.last_directory));
+        return json::dump(r);
+    }
+    if (name == "NewAdjustmentLayerColorBalance") {
+        if (auto e = need_doc(); !e.empty()) return e;
+        layer_new_adjustment(Adjustment::Kind::ColorBalance);
+        if (active_layer() >= 0 && doc->layer(active_layer()).is_adjustment()) {
+            Adjustment a = doc->layer(active_layer()).adjustment;
+            auto read3 = [&](const char* key, int dst[3]) {
+                const Value& v = p.get(key);
+                if (v.is_array() && v.size() >= 3)
+                    for (int i = 0; i < 3; ++i) dst[i] = static_cast<int>(std::lround(v[i].as_number(dst[i])));
+            };
+            read3("Shadows", a.color_balance.shadows);
+            read3("Midtones", a.color_balance.midtones);
+            read3("Highlights", a.color_balance.highlights);
+            a.color_balance.preserve_luminosity = flag("PreserveLuminance", a.color_balance.preserve_luminosity);
+            run(std::make_unique<SetAdjustmentCommand>(active_layer(), doc->layer(active_layer()).adjustment, a));
+        }
+        return json::dump(result_ok());
+    }
+    if (name == "CombineRGB") {
+        std::vector<Image> planes;
+        auto pick_doc = [&](const char* key, int fallback_idx) -> Document* {
+            const Value& v = p.get(key);
+            if (v.is_string()) {
+                const std::string s = v.as_string();
+                for (int i = 0; i < static_cast<int>(docs.size()); ++i)
+                    if (document_title(i) == s) return document_at(i);
+            } else if (v.is_number()) {
+                return document_at(static_cast<int>(v.as_number(-1)));
+            }
+            return document_at(fallback_idx);
+        };
+        const int n = static_cast<int>(docs.size());
+        Document* dr = pick_doc("Red", n >= 3 ? n - 3 : 0);
+        Document* dg = pick_doc("Green", n >= 3 ? n - 2 : 1);
+        Document* db = pick_doc("Blue", n >= 3 ? n - 1 : 2);
+        if (!dr || !dg || !db) { *ok = false; return std::string("CombineRGB needs three open images"); }
+        planes.push_back(dr->composite());
+        planes.push_back(dg->composite());
+        planes.push_back(db->composite());
+        Image out = raster::combine_channels(planes, 0);
+        if (out.empty()) { *ok = false; return std::string("CombineRGB: source images must all be the same size"); }
+        auto d = std::make_unique<Document>(out.width(), out.height());
+        Layer& L = d->add_layer("Background");
+        L.pixels = std::move(out);
+        L.background = true;
+        add_document(std::move(d), "");
+        doc_title = "Combined";
+        return json::dump(result_ok());
+    }
 
     if (name == "ExportTube") {
         if (auto e = need_doc(); !e.empty()) return e;

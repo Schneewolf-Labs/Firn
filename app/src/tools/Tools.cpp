@@ -57,24 +57,60 @@ public:
 
 // --- Dropper -----------------------------------------------------------
 
+bool sample_canvas_color(App& app, const ToolInput& in, ImGuiMouseButton b) {
+    if (!in.inside || !app.doc) return false;
+    const bool merged = app.tool_state->dropper_sample_merged || !app.active_is_raster();
+    Image fallback;
+    const Image* src = nullptr;
+    if (merged) {
+        if (app.composite_cache.width() == app.doc->width() &&
+            app.composite_cache.height() == app.doc->height() &&
+            app.canvas_tex_revision == app.doc->revision()) {
+            src = &app.composite_cache;
+        } else {
+            fallback = app.doc->composite();
+            src = &fallback;
+        }
+    } else {
+        src = &app.doc->layer(app.active_layer()).pixels;
+    }
+    if (!src || src->empty()) return false;
+    static constexpr int kRadii[] = {0, 1, 2, 5};
+    const int radius = kRadii[std::clamp(app.tool_state->dropper_sample_size, 0, 3)];
+    const int cx = std::clamp(static_cast<int>(std::floor(in.img_x)), 0, src->width() - 1);
+    const int cy = std::clamp(static_cast<int>(std::floor(in.img_y)), 0, src->height() - 1);
+    uint64_t sr = 0, sg = 0, sb = 0, sa = 0, count = 0;
+    const int x0 = std::max(0, cx - radius), x1 = std::min(src->width() - 1, cx + radius);
+    const int y0 = std::max(0, cy - radius), y1 = std::min(src->height() - 1, cy + radius);
+    for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x) {
+            const Color c = src->get(x, y);
+            sr += c.r; sg += c.g; sb += c.b; sa += c.a; ++count;
+        }
+    if (count == 0) return false;
+    float* dst = b == ImGuiMouseButton_Left ? app.fg_color : app.bg_color;
+    dst[0] = static_cast<float>(sr) / (255.0f * count);
+    dst[1] = static_cast<float>(sg) / (255.0f * count);
+    dst[2] = static_cast<float>(sb) / (255.0f * count);
+    dst[3] = static_cast<float>(sa) / (255.0f * count);
+    app.note_recent_color(dst);
+    return true;
+}
+
 class DropperTool : public Tool {
 public:
     const char* category() const override { return "Color"; }
     const char* name() const override { return "Dropper"; }
     const char* shortcut() const override { return "E"; }
-    void on_press(App& app, const ToolInput& in, ImGuiMouseButton b) override { pick(app, in, b); }
-    void on_drag(App& app, const ToolInput& in, ImGuiMouseButton b) override { pick(app, in, b); }
-    void draw_options(App&) override {
-        ImGui::TextUnformatted("Left click sets foreground, right click sets background. Samples the merged image.");
-    }
-
-private:
-    void pick(App& app, const ToolInput& in, ImGuiMouseButton b) {
-        if (!in.inside || !app.doc) return;
-        const int x = static_cast<int>(std::floor(in.img_x)), y = static_cast<int>(std::floor(in.img_y));
-        const Color c = app.doc->composite().get(x, y);
-        float* dst = b == ImGuiMouseButton_Left ? app.fg_color : app.bg_color;
-        dst[0] = c.r / 255.0f; dst[1] = c.g / 255.0f; dst[2] = c.b / 255.0f; dst[3] = c.a / 255.0f;
+    void on_press(App& app, const ToolInput& in, ImGuiMouseButton b) override { sample_canvas_color(app, in, b); }
+    void on_drag(App& app, const ToolInput& in, ImGuiMouseButton b) override { sample_canvas_color(app, in, b); }
+    void draw_options(App& app) override {
+        ImGui::SetNextItemWidth(90);
+        ImGui::Combo("Sample size", &app.tool_state->dropper_sample_size, "1x1\0" "3x3\0" "5x5\0" "11x11\0");
+        ImGui::SameLine();
+        ImGui::Checkbox("Use all layers", &app.tool_state->dropper_sample_merged);
+        ImGui::SameLine();
+        ImGui::TextDisabled("Left click sets foreground, right click sets background.");
     }
 };
 
@@ -124,6 +160,11 @@ public:
     }
 
     void on_press(App& app, const ToolInput& in, ImGuiMouseButton b) override {
+        if ((kind_ == Kind::Paint || kind_ == Kind::Airbrush) && ImGui::GetIO().KeyAlt) {
+            sampling_ = sample_canvas_color(app, in, b);
+            return;
+        }
+        sampling_ = false;
         if (!app.active_is_raster()) { if (app.doc && app.active_layer() >= 0) app.status = "Select a raster layer to paint on."; return; }
         if (app.symmetry_place) {   // Tool Options "Place": this click sets the symmetry center.
             app.symmetry_x = in.img_x; app.symmetry_y = in.img_y; app.symmetry_place = false;
@@ -252,10 +293,15 @@ public:
         assist_sx_ = sx; assist_sy_ = sy;
         smooth_x_ = sx; smooth_y_ = sy; history_.clear();
         last_x_ = sx; last_y_ = sy; last_pressure_ = in.pressure;
+        // Shift+click connects a straight stroke from the end of the previous stroke.
+        if (ImGui::GetIO().KeyShift && has_prev_ && prev_doc_ == app.doc.get() && prev_layer_ == layer_) {
+            stroke_->add_point(prev_x_, prev_y_, in.pressure);
+        }
         stroke_->add_point(sx, sy, in.pressure);
         flush(app);
     }
-    void on_drag(App& app, const ToolInput& in, ImGuiMouseButton) override {
+    void on_drag(App& app, const ToolInput& in, ImGuiMouseButton b) override {
+        if (sampling_) { sample_canvas_color(app, in, b); return; }
         if (!stroke_) return;
         float x = in.img_x, y = in.img_y;
         if (assist_ >= 0) app.assist_point(assist_, assist_sx_, assist_sy_, x, y);
@@ -265,14 +311,21 @@ public:
         flush(app);
     }
     void on_release(App& app, const ToolInput& in, ImGuiMouseButton) override {
+        if (sampling_) { sampling_ = false; return; }
         if (!stroke_ || !app.doc) return;
         // Smoothing lags behind the cursor; finish the line to where the pen lifted.
         float ex = in.img_x, ey = in.img_y;
         if (assist_ >= 0) app.assist_point(assist_, assist_sx_, assist_sy_, ex, ey);
         if (app.smooth_mode != 0 && (std::abs(ex - last_x_) > 0.5f || std::abs(ey - last_y_) > 0.5f)) {
             stroke_->add_point(ex, ey, in.pressure);
+            last_x_ = ex; last_y_ = ey;
             flush(app);
         }
+        prev_doc_ = app.doc.get();
+        prev_layer_ = layer_;
+        prev_x_ = last_x_;
+        prev_y_ = last_y_;
+        has_prev_ = true;
         app.commit_pixels(layer_, name(), stroke_->base(), app.paint_pixels(layer_));
         stroke_.reset();
     }
@@ -471,6 +524,12 @@ private:
     float src_x_ = 0, src_y_ = 0;
     int off_x_ = 0, off_y_ = 0;
     Image clone_src_;
+    // Shift+click straight-line anchor & temporary Alt dropper state
+    const Document* prev_doc_ = nullptr;
+    size_t prev_layer_ = 0;
+    float prev_x_ = 0, prev_y_ = 0;
+    bool has_prev_ = false;
+    bool sampling_ = false;
 };
 
 // --- Assistant -----------------------------------------------------------
@@ -860,6 +919,7 @@ public:
     const char* name() const override { return "Flood Fill"; }
     const char* shortcut() const override { return "F"; }
     void on_press(App& app, const ToolInput& in, ImGuiMouseButton b) override {
+        if (ImGui::GetIO().KeyAlt) { sample_canvas_color(app, in, b); return; }
         if (!in.inside || !app.active_is_raster()) return;
         const size_t layer = app.active_layer();
         Image& target = app.paint_pixels(layer);
@@ -1006,8 +1066,9 @@ public:
         constrain(app, x1_, y1_);
         const int w = app.doc->width(), h = app.doc->height();
         if (std::abs(x1_ - x0_) < 1.0f || std::abs(y1_ - y0_) < 1.0f) {
-            // A click without a drag deselects, like the original.
-            app.select_none();
+            // A click without a drag deselects in Replace mode, like the original;
+            // keep the selection when holding Shift/Ctrl to add or subtract.
+            if (mode_ == 0) app.select_none();
             return;
         }
         Mask shape = selection_shape(app.sel_shape, w, h, x0_, y0_, x1_, y1_, app.sel_antialias);
@@ -1048,6 +1109,7 @@ public:
     const char* category() const override { return "Selection"; }
     const char* name() const override { return "Freehand Selection"; }
     const char* shortcut() const override { return "L"; }
+    bool wants_backspace() const override { return polygon_open_; }
     bool overlay_always() const override { return polygon_open_; }
     void on_press(App& app, const ToolInput& in, ImGuiMouseButton b) override {
         if (b == ImGuiMouseButton_Right) {

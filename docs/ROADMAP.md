@@ -227,8 +227,8 @@ being usable *with other people* was the formats.
 - [ ] JPEG-compressed TIFF, common straight off some cameras.
 - [ ] PSD: 16-bit output, adjustment layers as Photoshop's own rather than
       empty placeholders, and text layers as editable text.
-- [ ] `image.crop` and `image.canvas_size` actions: the Crop tool has no
-      API equivalent, so a script has to select and crop to the selection.
+- [x] `image.crop` and `image.canvas_size` actions: numeric crop and canvas
+      resize actions in the typed API.
 
 ## 23. Image models (2026-09-15)
 

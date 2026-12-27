@@ -16,4 +16,6 @@ struct ToolState {
     float tube_scale = 1.0f;
     int tube_step_override = 0;          // 0 = use the tube's own step
     int tube_placement = 0, tube_selection = 0;  // 0 = as in the file
+    int dropper_sample_size = 0;         // 0 = 1x1, 1 = 3x3, 2 = 5x5, 3 = 11x11
+    bool dropper_sample_merged = true;   // sample merged composite vs active raster layer
 };

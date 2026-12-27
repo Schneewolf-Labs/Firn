@@ -150,7 +150,7 @@ void App::draw_selections_menu(MenuBuilder& m) {
     m.item("Hide Marquee", "Ctrl+Shift+M", has_doc, [=, this] { show_marquee = !show_marquee; }, !show_marquee);
     m.item("Edit Selection", nullptr, has_doc, [=, this] { set_selection_edit(!selection_edit); }, selection_edit);
     m.separator();
-    m.item("Promote Selection to Layer", nullptr, raster && has_sel, [=, this] { promote_selection_to_layer(false); });
+    m.item("Promote Selection to Layer", "Ctrl+Shift+P", raster && has_sel, [=, this] { promote_selection_to_layer(false); });
     m.item("Float", "Ctrl+F", raster && has_sel && !has_floating_layer(), [=, this] { promote_selection_to_layer(true); });
     m.item("Defloat", "Ctrl+Shift+F", has_floating_layer(), [=, this] { defloat(); });
     m.separator();
